@@ -371,6 +371,10 @@ export async function submitOrder(
       mobile: draft.mobile.trim(),
       address: draft.address.trim(),
       purok_landmark: draft.purokLandmark.trim(),
+      delivery_location: {
+        latitude: draft.deliveryLatitude,
+        longitude: draft.deliveryLongitude,
+      },
     },
     p_items: cart.map(({ product, quantity, includedAddon, extraAddons }) => ({
       product_id: product.id,

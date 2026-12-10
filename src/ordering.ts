@@ -42,12 +42,14 @@ export type CheckoutDraft = {
   mobile: string;
   address: string;
   purokLandmark: string;
+  deliveryLatitude: number | null;
+  deliveryLongitude: number | null;
   notes: string;
   deliveryDate: string;
   deliveryTime: string;
 };
 
-export type CheckoutField = keyof CheckoutDraft | "cart";
+export type CheckoutField = keyof CheckoutDraft | "cart" | "location";
 export type CheckoutErrors = Partial<Record<CheckoutField, string>>;
 
 export function calculateOrderTotals(
@@ -285,6 +287,9 @@ export function validateCheckoutDraft(
   if (!draft.purokLandmark.trim()) {
     errors.purokLandmark = "Please add your purok or a nearby landmark.";
   }
+  if (!isValidDeliveryCoordinates(draft.deliveryLatitude, draft.deliveryLongitude)) {
+    errors.location = "Pin your delivery location on the map.";
+  }
   if (draft.notes.trim().length > 500) {
     errors.notes = "Keep your order note under 500 characters.";
   }
@@ -307,6 +312,20 @@ export function validateCheckoutDraft(
 export function isValidPhilippineMobile(value: string): boolean {
   const normalized = value.replace(/[\s()-]/g, "");
   return /^(09\d{9}|\+639\d{9})$/.test(normalized);
+}
+
+export function isValidDeliveryCoordinates(
+  latitude: number | null,
+  longitude: number | null,
+): boolean {
+  return latitude !== null &&
+    longitude !== null &&
+    Number.isFinite(latitude) &&
+    Number.isFinite(longitude) &&
+    latitude >= -90 &&
+    latitude <= 90 &&
+    longitude >= -180 &&
+    longitude <= 180;
 }
 
 function isCalendarDate(value: string): boolean {

@@ -85,6 +85,8 @@ export type OrderRow = {
   customer_mobile: string;
   delivery_address: string;
   purok_landmark: string;
+  delivery_latitude: number | null;
+  delivery_longitude: number | null;
   order_notes: string;
   delivery_date: string;
   delivery_time: string;

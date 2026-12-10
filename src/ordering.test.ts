@@ -7,6 +7,7 @@ import {
   getNextAvailableDeliverySlot,
   getCartItemKey,
   hasMissingIncludedAddon,
+  isValidDeliveryCoordinates,
   isValidDeliverySlot,
   orderingConfig,
   parseFreeDeliveryThreshold,
@@ -201,10 +202,23 @@ describe("checkout validation", () => {
     notes: "",
     deliveryDate: "2026-12-10",
     deliveryTime: "15:30",
+    deliveryLatitude: 7.316744899887704,
+    deliveryLongitude: 125.6889968161894,
   };
 
   it("accepts a complete checkout with a Philippine mobile number and valid slot", () => {
     expect(validateCheckoutDraft(validDraft, 1, duringBusinessHours)).toEqual({});
+  });
+
+  it("requires a valid pinned map location", () => {
+    expect(isValidDeliveryCoordinates(7.3167, 125.689)).toBe(true);
+    expect(isValidDeliveryCoordinates(null, null)).toBe(false);
+    expect(isValidDeliveryCoordinates(91, 125.689)).toBe(false);
+    expect(validateCheckoutDraft({
+      ...validDraft,
+      deliveryLatitude: null,
+      deliveryLongitude: null,
+    }, 1, duringBusinessHours).location).toBeTruthy();
   });
 
   it("rejects missing contact and address fields, invalid phone numbers, and empty carts", () => {

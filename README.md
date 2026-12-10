@@ -1,6 +1,6 @@
 # Obed's Menu
 
-Mobile-first food ordering for Obed's Menu in Panabo City. The customer catalog and business settings load from Supabase; checkout creates orders through a database RPC that recalculates product and add-on prices and delivery charges on the server. Cash on delivery is the only payment method.
+Mobile-first food ordering for Obed's Menu in Panabo City. The customer catalog and business settings load from Supabase; checkout creates orders through a database RPC that recalculates product and add-on prices and delivery charges on the server. Customers can pin a delivery location on the checkout map; coordinates are stored with the order for admins. Cash on delivery is the only payment method.
 
 ## Requirements
 
@@ -43,7 +43,7 @@ Only the project URL and publishable/anon key belong in the frontend. Never put 
 
 For a hosted project without Docker, you can apply each SQL file in `supabase/migrations/` in filename order using the Dashboard SQL Editor. Run each migration only after the previous one succeeds. Dashboard-applied SQL is not added to the Supabase CLI migration history; do not later run `supabase db push` against that project unless its migration history has been reconciled.
 
-The customer menu is public-read. Admins can create reusable flavor choices with names and extra-flavor prices, then assign them to individual products. Customers choose one included flavor in the cart drawer or cart page; any additional selected flavors are charged at their configured price per item. Checkout calls `create_order`, which accepts product IDs, quantities, and flavor IDs—not client totals—and validates assignments and calculates current prices, delivery fee, free-delivery eligibility, and order totals in PostgreSQL. Orders retain included/extra flavor name and price snapshots. Delivery dates, operating days, hours, and slot alignment are validated again by the RPC. Order tracking uses a high-entropy private token; only its SHA-256 hash is stored. The token is placed in the URL fragment (not sent in HTTP requests), so customers should treat the confirmation tracking link as private.
+The customer menu is public-read. Admins can create reusable flavor choices with names and extra-flavor prices, then assign them to individual products. Customers choose one included flavor in the cart drawer or cart page; any additional selected flavors are charged at their configured price per item. Checkout calls `create_order`, which accepts product IDs, quantities, flavor IDs, and map coordinates—not client totals—and validates assignments, coordinates, current prices, delivery fee, free-delivery eligibility, and order totals in PostgreSQL. Orders retain included/extra flavor name and price snapshots, as well as delivery coordinates. The business location on the home page uses the supplied Google Maps embed; checkout uses a Leaflet/OpenStreetMap pin picker with browser geolocation. Delivery dates, operating days, hours, and slot alignment are validated again by the RPC. Order tracking uses a high-entropy private token; only its SHA-256 hash is stored. The token is placed in the URL fragment (not sent in HTTP requests), so customers should treat the confirmation tracking link as private.
 
 ## Admin accounts
 
@@ -133,6 +133,7 @@ The project is a Vite static site. `vercel.json` sends app routes to the SPA ent
    - `20261211000000_notifications_pwa.sql`
    - `20261212000000_product_addons.sql`
    - `20261213000000_cart_flavor_choices.sql`
+   - `20261214000000_customer_delivery_location.sql`
 
    Do not rerun older migrations on a database where they already succeeded. Confirm RLS and Realtime publication settings, create/invite the Owner and Partner Auth users, and provision their `admin_users` roles using the Admin accounts instructions above. Update the example seeded products/prices before opening orders.
 7. Deploy `admin-push-subscriptions` and `order-notifications` to the same Supabase project, set Edge Function secrets as described above, and create the `notifications` insert webhook. Push and SMS must remain unverified/off until a real test order confirms delivery.
@@ -156,13 +157,13 @@ Business hours, delivery fee, free-delivery threshold, availability, timezone, o
 
 ## Database checks
 
-`supabase/tests/security.test.sql` checks RLS and table/function grants. `supabase/tests/order_creation.test.sql` checks server-side totals, included and paid flavor snapshots, private tracking, and that order creation does not return customer PII. `supabase/tests/admin_features.test.sql` checks admin schema, report/storage permissions, and the unset free-delivery default. These tests run with `npx supabase test db`; live verification still requires applying the migrations to a configured Supabase project.
+`supabase/tests/security.test.sql` checks RLS and table/function grants. `supabase/tests/order_creation.test.sql` checks server-side totals, included and paid flavor snapshots, map-coordinate persistence and validation, private tracking, and that order creation does not return customer PII. `supabase/tests/admin_features.test.sql` checks admin schema, report/storage permissions, and the unset free-delivery default. These tests run with `npx supabase test db`; live verification still requires applying the migrations to a configured Supabase project.
 
 ## Phase 6 readiness report
 
 **Verified locally**
 
-- `npm test`: 21 tests pass, covering cart/flavor pricing, delivery scheduling and checkout validation, plus incoming-notification deduplication.
+- `npm test`: 22 tests pass, covering cart/flavor pricing, delivery coordinates, delivery scheduling and checkout validation, plus incoming-notification deduplication.
 - `npm run build`: TypeScript and the Vite production build succeed.
 - PWA manifest JSON, service-worker syntax, and production PWA assets were checked.
 - Vercel SPA fallback and service-worker no-cache configuration are present.

@@ -1,12 +1,12 @@
 begin;
 set local search_path = public, extensions;
-select plan(14);
+select plan(18);
 
 create temporary table created_order_test (scenario text, result jsonb);
 
 insert into created_order_test (scenario, result)
 select test_case.scenario, public.create_order(
-  '{"full_name":"Test Customer","mobile":"09171234567","address":"12 Main Street","purok_landmark":"Purok 1"}'::jsonb,
+  '{"full_name":"Test Customer","mobile":"09171234567","address":"12 Main Street","purok_landmark":"Purok 1","delivery_location":{"latitude":7.316744899887704,"longitude":125.6889968161894}}'::jsonb,
   (
     select jsonb_build_array(jsonb_build_object('product_id', p.id, 'quantity', 2, 'price', 0))
     from public.products p
@@ -49,6 +49,22 @@ select is(
   193::numeric,
   'private tracking token returns the stored order summary'
 );
+select ok(
+  (
+    select abs(delivery_latitude - 7.316744899887704) < 0.000001
+    from public.orders
+    where order_reference = (select result ->> 'order_reference' from created_order_test where scenario = 'baseline')
+  ),
+  'order stores the customer latitude selected on the map'
+);
+select ok(
+  (
+    select abs(delivery_longitude - 125.6889968161894) < 0.000001
+    from public.orders
+    where order_reference = (select result ->> 'order_reference' from created_order_test where scenario = 'baseline')
+  ),
+  'order stores the customer longitude selected on the map'
+);
 
 update public.business_settings
 set free_delivery_threshold = 178
@@ -56,7 +72,7 @@ where id = true;
 
 insert into created_order_test (scenario, result)
 select 'free_delivery', public.create_order(
-  '{"full_name":"Test Customer","mobile":"09171234567","address":"12 Main Street","purok_landmark":"Purok 1"}'::jsonb,
+  '{"full_name":"Test Customer","mobile":"09171234567","address":"12 Main Street","purok_landmark":"Purok 1","delivery_location":{"latitude":7.316744899887704,"longitude":125.6889968161894}}'::jsonb,
   (
     select jsonb_build_array(jsonb_build_object('product_id', p.id, 'quantity', 2))
     from public.products p
@@ -87,7 +103,7 @@ where p.slug = 'golden-fries' and a.name in ('Included test cheese', 'Extra test
 
 insert into created_order_test (scenario, result)
 select 'with_flavors', public.create_order(
-  '{"full_name":"Test Customer","mobile":"09171234567","address":"12 Main Street","purok_landmark":"Purok 1"}'::jsonb,
+  '{"full_name":"Test Customer","mobile":"09171234567","address":"12 Main Street","purok_landmark":"Purok 1","delivery_location":{"latitude":7.316744899887704,"longitude":125.6889968161894}}'::jsonb,
   (
     select jsonb_build_array(jsonb_build_object(
       'product_id', p.id,
@@ -140,6 +156,30 @@ select is(
   (select result -> 'items' -> 0 -> 'addons' -> 1 ->> 'included' from created_order_test where scenario = 'with_flavors'),
   'false',
   'order summary marks the paid extra flavor'
+);
+select throws_ok(
+  $$select public.create_order(
+    '{}'::jsonb,
+    '[]'::jsonb,
+    current_date,
+    time '15:00',
+    ''
+  )$$,
+  '22023',
+  'Choose a delivery location on the map.',
+  'server requires map coordinates for each new order'
+);
+select throws_ok(
+  $$select public.create_order(
+    '{"delivery_location":{"latitude":91,"longitude":125}}'::jsonb,
+    '[]'::jsonb,
+    current_date,
+    time '15:00',
+    ''
+  )$$,
+  '22023',
+  'The selected map location is invalid.',
+  'server rejects coordinates outside the valid geographic ranges'
 );
 
 select * from finish();

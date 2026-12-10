@@ -43,6 +43,7 @@ import {
   useSearchParams,
 } from "react-router-dom";
 import { formatPrice, type Product, type ProductAddon } from "./data";
+import { LocationPicker } from "./LocationPicker";
 import { dedupeNotifications } from "./notifications";
 import {
   fetchAdminOrders,
@@ -727,9 +728,13 @@ function Home({
           <button className="button button-outline" onClick={() => navigate("/menu")}>Order a little joy <ArrowUpRight size={16} /></button>
         </div>
         <div className="visit-map">
-          <div className="map-grid" />
-          <div className="map-pin"><MapPin size={19} fill="currentColor" /><span>OBED&apos;S MENU</span></div>
-          <span className="map-label map-label-a">SALVACION</span><span className="map-label map-label-b">PANABO CITY</span>
+          <iframe
+            title="Obed's Menu location in Purok 1, Salvacion, Panabo City"
+            src="https://www.google.com/maps/embed?pb=!4v1796923795876!6m8!1m7!1ssO4tjbnrN6zZ7oAFXq6gGg!2m2!1d7.316744899887704!2d125.6889968161894!3f18.520061402005254!4f-6.155217447504924!5f0.7820865974627469"
+            loading="lazy"
+            referrerPolicy="strict-origin-when-cross-origin"
+            allowFullScreen
+          />
         </div>
       </section>
 
@@ -927,6 +932,8 @@ function CheckoutPage({
     notes: "",
     deliveryDate: firstSlot?.date ?? today,
     deliveryTime: firstSlot?.time ?? "",
+    deliveryLatitude: null,
+    deliveryLongitude: null,
   });
   const [errors, setErrors] = useState<CheckoutErrors>({});
   const [submitError, setSubmitError] = useState("");
@@ -975,6 +982,15 @@ function CheckoutPage({
     }));
   }
 
+  function updateDeliveryLocation(latitude: number, longitude: number) {
+    setDraft((current) => ({
+      ...current,
+      deliveryLatitude: latitude,
+      deliveryLongitude: longitude,
+    }));
+    setErrors((current) => ({ ...current, location: undefined }));
+  }
+
   async function placeOrder(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (isSubmitting || !backendReady) return;
@@ -1021,9 +1037,21 @@ function CheckoutPage({
             <label htmlFor="mobile-number">Mobile number<input id="mobile-number" type="tel" autoComplete="tel" value={draft.mobile} onChange={(event) => updateField("mobile", event.target.value)} aria-invalid={Boolean(errors.mobile)} aria-describedby={errors.mobile ? "mobile-number-error" : undefined} placeholder="09XX XXX XXXX" />{errors.mobile && <FieldError id="mobile-number-error" message={errors.mobile} />}</label>
             <label htmlFor="delivery-address">Delivery address<input id="delivery-address" autoComplete="street-address" value={draft.address} onChange={(event) => updateField("address", event.target.value)} aria-invalid={Boolean(errors.address)} aria-describedby={errors.address ? "delivery-address-error" : undefined} placeholder="House number and street" />{errors.address && <FieldError id="delivery-address-error" message={errors.address} />}</label>
             <label htmlFor="purok-landmark">Purok / landmark<input id="purok-landmark" value={draft.purokLandmark} onChange={(event) => updateField("purokLandmark", event.target.value)} aria-invalid={Boolean(errors.purokLandmark)} aria-describedby={errors.purokLandmark ? "purok-landmark-error" : undefined} placeholder="Purok, barangay, or nearby landmark" />{errors.purokLandmark && <FieldError id="purok-landmark-error" message={errors.purokLandmark} />}</label>
-            <label htmlFor="order-notes">Order notes <span className="optional">(optional)</span><textarea id="order-notes" rows={3} maxLength={501} value={draft.notes} onChange={(event) => updateField("notes", event.target.value)} aria-invalid={Boolean(errors.notes)} aria-describedby={errors.notes ? "order-notes-error" : undefined} placeholder="A little note for our kitchen..." />{errors.notes && <FieldError id="order-notes-error" message={errors.notes} />}</label>
+            <label htmlFor="order-notes">Delivery instructions or order notes <span className="optional">(optional)</span><textarea id="order-notes" rows={3} maxLength={501} value={draft.notes} onChange={(event) => updateField("notes", event.target.value)} aria-invalid={Boolean(errors.notes)} aria-describedby={errors.notes ? "order-notes-error" : undefined} placeholder="Gate, nearby store, or how to find you..." />{errors.notes && <FieldError id="order-notes-error" message={errors.notes} />}</label>
           </fieldset>
-          <fieldset><legend><span>02</span> When should it arrive?</legend>
+          <fieldset>
+            <legend><span>02</span> Where should we deliver?</legend>
+            <div aria-invalid={Boolean(errors.location)} aria-describedby={errors.location ? "delivery-location-error" : undefined}>
+              <LocationPicker
+                value={draft.deliveryLatitude === null || draft.deliveryLongitude === null
+                  ? null
+                  : { latitude: draft.deliveryLatitude, longitude: draft.deliveryLongitude }}
+                onChange={({ latitude, longitude }) => updateDeliveryLocation(latitude, longitude)}
+              />
+            </div>
+            {errors.location && <FieldError id="delivery-location-error" message={errors.location} />}
+          </fieldset>
+          <fieldset><legend><span>03</span> When should it arrive?</legend>
             <p className="schedule-note">{getScheduleGuidance(now, availableTimes.length > 0, ordering)}</p>
             <div className="form-row schedule-fields">
               <label htmlFor="delivery-date">Preferred delivery date<input id="delivery-date" type="date" min={getManilaDateTime(now, ordering.timezone).date} value={draft.deliveryDate} onChange={(event) => handleDateChange(event.target.value)} aria-invalid={Boolean(errors.deliveryDate)} aria-describedby={errors.deliveryDate ? "delivery-date-error" : undefined} />{errors.deliveryDate && <FieldError id="delivery-date-error" message={errors.deliveryDate} />}</label>
@@ -1031,7 +1059,7 @@ function CheckoutPage({
             </div>
             <small className="timezone-note">{ordering.slotIntervalMinutes}-minute delivery windows · Philippine time ({ordering.timezone})</small>
           </fieldset>
-          <fieldset><legend><span>03</span> Payment</legend>
+          <fieldset><legend><span>04</span> Payment</legend>
             <div className="payment-choice"><span className="payment-icon">₱</span><span><b>Cash on delivery only</b><small>Pay in cash when your order arrives. No online payment is collected.</small></span><Check size={17} /></div>
           </fieldset>
           {errors.cart && <FieldError id="cart-error" message={errors.cart} />}
@@ -1918,10 +1946,27 @@ function AdminOrders() {
               </div>
               <div className="admin-order-meta"><span><CalendarDays size={13} /> {formatDeliveryDate(order.delivery_date)} · {formatDeliveryTime(order.delivery_time, order.slot_interval_minutes)}</span><b>{formatPrice(order.total)} · {order.payment_method}</b></div>
               <div className="admin-order-info-grid">
-                <div><span>Delivery address</span><b>{order.delivery_address}</b><small>{order.purok_landmark}</small></div>
+                <div>
+                  <span>Delivery address</span>
+                  <b>{order.delivery_address}</b>
+                  <small>{order.purok_landmark}</small>
+                  {typeof order.delivery_latitude === "number" && typeof order.delivery_longitude === "number" && (
+                    <>
+                      <small>{order.delivery_latitude.toFixed(6)}, {order.delivery_longitude.toFixed(6)}</small>
+                      <a
+                        className="admin-location-link"
+                        href={`https://www.google.com/maps/search/?api=1&query=${order.delivery_latitude},${order.delivery_longitude}`}
+                        target="_blank"
+                        rel="noreferrer"
+                      >
+                        <MapPin size={12} /> Open pinned location
+                      </a>
+                    </>
+                  )}
+                </div>
                 <div><span>Order items</span>{order.items.map((item) => <small key={item.id}>{item.quantity} × {item.product_name}{item.addons.length > 0 ? ` (${formatOrderAddonDetails(item.addons)})` : ""} · {formatPrice(item.line_total)}</small>)}</div>
                 <div><span>Payment summary</span><small>Subtotal · {formatPrice(order.subtotal)}</small><small>Delivery · {order.delivery_fee === 0 ? "Free" : formatPrice(order.delivery_fee)}</small>{order.discount > 0 && <small>Discount · −{formatPrice(order.discount)}</small>}<b>Total · {formatPrice(order.total)}</b></div>
-                <div><span>Customer note</span><small>{order.order_notes || "No special instructions."}</small></div>
+                <div><span>Delivery instructions</span><small>{order.order_notes || "No special instructions."}</small></div>
               </div>
               <div className="order-timeline"><b>Status timestamps</b>{[
                 ["Accepted", order.accepted_at],
