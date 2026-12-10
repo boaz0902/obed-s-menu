@@ -383,27 +383,20 @@ h1 em, h2 em { color: var(--gold-light); font-weight: 500; }
 .admin-list-panel { min-height: 320px; }
 .admin-empty.large { min-height: 240px; }
 .admin-product-list { padding-top: 4px; }
-.addon-admin-section { margin: 15px 0 20px; padding: 16px; border: 1px solid #ede9de; background: #f8f6f0; }
-.addon-admin-section .panel-title { padding-bottom: 11px; }
-.addon-admin-section .panel-title h3 { font-size: 16px; }
-.addon-admin-section > .admin-list-note { margin: 10px 0; }
 .admin-addon-form { margin: 12px 0; padding: 12px; display: flex; flex-wrap: wrap; align-items: end; gap: 10px; border: 1px solid #e8e3d8; background: #fbfaf6; }
 .admin-addon-form > label { min-width: 130px; flex: 1; display: flex; flex-direction: column; gap: 5px; color: #77746a; font-size: 8px; }
 .admin-addon-form input:not([type="checkbox"]) { min-height: 32px; padding: 7px; border: 1px solid #e5e2d9; color: #57554c; background: #fffefa; font-size: 9px; }
 .admin-addon-form .admin-addon-active { min-width: auto; flex: 0 0 auto; flex-direction: row; align-items: center; }
 .admin-addon-form .admin-addon-active input { accent-color: #a78d5a; }
 .admin-addon-actions { display: flex; gap: 7px; }
-.addon-admin-list { border-top: 1px solid #ece9e1; }
-.addon-admin-row { min-height: 42px; display: grid; grid-template-columns: minmax(0, 1fr) 70px 60px auto auto; align-items: center; gap: 9px; border-bottom: 1px solid #ece9e1; color: #5d5a51; font-size: 9px; }
-.addon-admin-row b { font-weight: 500; }
-.addon-admin-row small { color: #89867d; font-size: 8px; }
-.addon-admin-row.addon-inactive { opacity: .58; }
 .admin-addon-assignment { margin: 0 0 15px; padding: 12px; border: 1px solid #e6e2d8; }
 .admin-addon-assignment legend { padding: 0 5px; color: #77746a; font-size: 8px; }
-.admin-addon-assignment > label { min-height: 33px; display: flex; align-items: center; gap: 8px; border-bottom: 1px solid #efede6; color: #656258; font-size: 9px; }
-.admin-addon-assignment > label:last-child { border-bottom: 0; }
-.admin-addon-assignment input { accent-color: #a78d5a; }
-.admin-addon-assignment b { margin-left: auto; font-size: 8px; font-weight: 500; }
+.addon-create-button { margin: 2px 0 9px; }
+.admin-addon-assignment-row { min-height: 35px; display: flex; align-items: center; gap: 7px; border-top: 1px solid #efede6; color: #656258; font-size: 9px; }
+.admin-addon-assignment-row > label { min-width: 0; flex: 1; display: flex; align-items: center; gap: 8px; }
+.admin-addon-assignment-row input { accent-color: #a78d5a; }
+.admin-addon-assignment-row b { margin-left: auto; font-size: 8px; font-weight: 500; }
+.admin-addon-edit { min-height: 25px; padding: 0 6px; border: 1px solid #e7e4dc; color: #77746a; background: transparent; cursor: pointer; font-size: 7px; }
 .admin-product-row { min-height: 65px; display: grid; grid-template-columns: 43px 1fr 60px 75px; align-items: center; gap: 12px; border-bottom: 1px solid #efede6; }
 .admin-product-row > img { width: 39px; height: 39px; object-fit: cover; }
 .admin-product-row > div { display: flex; flex-direction: column; gap: 4px; }
@@ -752,12 +745,6 @@ h1 em, h2 em { color: var(--gold-light); font-weight: 500; }
   .admin-form-grid { grid-template-columns: 1fr; }
   .admin-form-grid .admin-form-wide { grid-column: auto; }
   .admin-inline-settings { flex-direction: column; }
-  .addon-admin-section { padding: 12px; }
-  .addon-admin-row { grid-template-columns: minmax(0, 1fr) auto auto auto; gap: 6px; padding: 8px 0; }
-  .addon-admin-row > small { grid-column: 1; grid-row: 2; }
-  .addon-admin-row > button { grid-row: 1 / span 2; }
-  .addon-admin-row > button:nth-last-child(2) { grid-column: 3; }
-  .addon-admin-row > button:last-child { grid-column: 4; }
   .admin-addon-form { align-items: stretch; }
   .admin-addon-actions { width: 100%; }
   .promotion-admin-card { grid-template-columns: 66px minmax(0, 1fr) auto; gap: 9px; }

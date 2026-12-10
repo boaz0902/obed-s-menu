@@ -2044,8 +2044,7 @@ function AdminProducts({
     }
   }
 
-  async function saveAddon(event: React.FormEvent<HTMLFormElement>) {
-    event.preventDefault();
+  async function saveAddon() {
     if (!addonDraft || saving) return;
     const price = Number(addonDraft.price);
     if (!Number.isSafeInteger(price) || price < 0) {
@@ -2059,13 +2058,22 @@ function AdminProducts({
     setSaving(true);
     setError("");
     try {
-      await saveAdminAddonOption({
+      const savedAddon = await saveAdminAddonOption({
         ...(addonDraft.id ? { id: addonDraft.id } : {}),
         name: addonDraft.name,
         price,
         is_active: addonDraft.is_active,
       });
-      await Promise.all([loadProducts(), onCatalogChange()]);
+      setAddonOptions((current) => [
+        ...current.filter((addon) => addon.id !== savedAddon.id),
+        savedAddon,
+      ].sort((a, b) => Number(b.is_active) - Number(a.is_active) || a.name.localeCompare(b.name)));
+      if (!addonDraft.id && savedAddon.is_active) {
+        setDraft((current) => current && ({
+          ...current,
+          addon_ids: [...current.addon_ids, savedAddon.id],
+        }));
+      }
       setAddonDraft(null);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Could not save add-on.");
@@ -2108,29 +2116,6 @@ function AdminProducts({
     <section className="admin-panel admin-list-panel">
       <div className="panel-title"><div><span className="eyebrow">YOUR MENU, YOUR WAY</span><h3>Products</h3></div><button type="button" className="admin-action-button accept" onClick={startNewProduct}><Plus size={14} /> Add product</button></div>
       {error && <p className="form-notice error-notice" role="alert">{error}</p>}
-      <section className="addon-admin-section">
-        <div className="panel-title"><div><span className="eyebrow">CUSTOMIZE THE MENU</span><h3>Add-on options</h3></div><button type="button" className="admin-action-button accept" onClick={() => setAddonDraft({ name: "", price: "", is_active: true })}><Plus size={14} /> Add option</button></div>
-        <p className="admin-list-note">Create reusable add-ons here, then select which ones each product can include.</p>
-        {addonDraft && (
-          <form className="admin-addon-form" onSubmit={(event) => void saveAddon(event)}>
-            <label>Add-on name<input required maxLength={80} value={addonDraft.name} onChange={(event) => setAddonDraft({ ...addonDraft, name: event.target.value })} /></label>
-            <label>Price (₱)<input type="number" min="0" step="1" required value={addonDraft.price} onChange={(event) => setAddonDraft({ ...addonDraft, price: event.target.value })} /></label>
-            {addonDraft.id && <label className="admin-addon-active"><input type="checkbox" checked={addonDraft.is_active} onChange={(event) => setAddonDraft({ ...addonDraft, is_active: event.target.checked })} /> Available</label>}
-            <div className="admin-addon-actions"><button className="admin-action-button accept" type="submit" disabled={saving}>{saving ? "Saving…" : "Save option"}</button><button type="button" className="admin-action-button" onClick={() => setAddonDraft(null)}>Cancel</button></div>
-          </form>
-        )}
-        {addonOptions.length === 0 ? <p className="admin-list-note">No add-ons yet.</p> : (
-          <div className="addon-admin-list">
-            {addonOptions.map((addon) => (
-              <div className={`addon-admin-row${addon.is_active ? "" : " addon-inactive"}`} key={addon.id}>
-                <span>{addon.name}</span><b>{formatPrice(addon.price)}</b><small>{addon.is_active ? "Available" : "Archived"}</small>
-                <button type="button" className="admin-action-button" onClick={() => editAddon(addon)}><Pencil size={13} /> Edit</button>
-                <button type="button" className="admin-action-button" onClick={() => void saveAddonOptionStatus(addon)}>{addon.is_active ? "Archive" : "Restore"}</button>
-              </div>
-            ))}
-          </div>
-        )}
-      </section>
       {draft && (
         <form className="admin-editor-form" onSubmit={(event) => void saveProduct(event)}>
           <div className="panel-title"><div><span className="eyebrow">{draft.id ? "EDIT MENU ITEM" : "NEW MENU ITEM"}</span><h3>{draft.id ? draft.name : "Add a product"}</h3></div><button type="button" className="admin-close-button" onClick={() => setDraft(null)} aria-label="Close product editor"><X size={17} /></button></div>
@@ -2144,11 +2129,24 @@ function AdminProducts({
             <label className="admin-form-wide image-file-label"><ImagePlus size={16} /> Upload image (JPG, PNG, WebP · max 5 MB)<input type="file" accept="image/jpeg,image/png,image/webp" onChange={(event) => setImageFile(event.target.files?.[0] ?? null)} /></label>
           </div>
           <fieldset className="admin-addon-assignment">
-            <legend>Available add-ons</legend>
+            <legend>Add-ons for this product</legend>
+            <button type="button" className="admin-action-button accept addon-create-button" onClick={() => setAddonDraft({ name: "", price: "", is_active: true })}><Plus size={13} /> Create add-on</button>
+            {addonDraft && (
+              <div className="admin-addon-form">
+                <label>Add-on name<input required maxLength={80} value={addonDraft.name} onChange={(event) => setAddonDraft({ ...addonDraft, name: event.target.value })} /></label>
+                <label>Price (₱)<input type="number" min="0" step="1" required value={addonDraft.price} onChange={(event) => setAddonDraft({ ...addonDraft, price: event.target.value })} /></label>
+                {addonDraft.id && <label className="admin-addon-active"><input type="checkbox" checked={addonDraft.is_active} onChange={(event) => setAddonDraft({ ...addonDraft, is_active: event.target.checked })} /> Available</label>}
+                <div className="admin-addon-actions"><button className="admin-action-button accept" type="button" disabled={saving} onClick={() => void saveAddon()}>{saving ? "Saving…" : "Save add-on"}</button><button type="button" className="admin-action-button" onClick={() => setAddonDraft(null)}>Cancel</button></div>
+              </div>
+            )}
             {addonOptions.filter((addon) => addon.is_active || draft.addon_ids.includes(addon.id)).length === 0
-              ? <p className="admin-list-note">Create an add-on option above to make it available for this product.</p>
+              ? <p className="admin-list-note">No add-ons yet. Create one for this product.</p>
               : addonOptions.filter((addon) => addon.is_active || draft.addon_ids.includes(addon.id)).map((addon) => (
-                <label key={addon.id}><input type="checkbox" checked={draft.addon_ids.includes(addon.id)} disabled={!addon.is_active && !draft.addon_ids.includes(addon.id)} onChange={(event) => toggleProductAddon(addon.id, event.target.checked)} /><span>{addon.name}{!addon.is_active && " (archived)"}</span><b>+{formatPrice(addon.price)}</b></label>
+                <div className="admin-addon-assignment-row" key={addon.id}>
+                  <label><input type="checkbox" checked={draft.addon_ids.includes(addon.id)} disabled={!addon.is_active && !draft.addon_ids.includes(addon.id)} onChange={(event) => toggleProductAddon(addon.id, event.target.checked)} /><span>{addon.name}{!addon.is_active && " (archived)"}</span><b>+{formatPrice(addon.price)}</b></label>
+                  <button type="button" className="admin-addon-edit" onClick={() => editAddon(addon)} aria-label={`Edit ${addon.name}`}><Pencil size={12} /></button>
+                  <button type="button" className="admin-addon-edit" onClick={() => void saveAddonOptionStatus(addon)}>{addon.is_active ? "Archive" : "Restore"}</button>
+                </div>
               ))}
           </fieldset>
           <div className="admin-inline-settings"><label><input type="checkbox" checked={draft.is_active} onChange={(event) => setDraft({ ...draft, is_active: event.target.checked })} /> Listed on customer menu</label><label><input type="checkbox" checked={draft.is_available} onChange={(event) => setDraft({ ...draft, is_available: event.target.checked })} /> Available to order</label></div>
