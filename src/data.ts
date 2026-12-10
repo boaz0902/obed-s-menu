@@ -7,6 +7,13 @@ export type Product = {
   image: string;
   isAvailable: boolean;
   badge?: string;
+  addons?: ProductAddon[];
+};
+
+export type ProductAddon = {
+  id: string;
+  name: string;
+  price: number;
 };
 
 export type Category = {

@@ -1,6 +1,6 @@
 begin;
 set local search_path = public, extensions;
-select plan(7);
+select plan(10);
 
 create temporary table created_order_test (scenario text, result jsonb);
 
@@ -75,6 +75,47 @@ select is(
   (select (result ->> 'total')::numeric from created_order_test where scenario = 'free_delivery'),
   178::numeric,
   'server total reflects free-delivery eligibility'
+);
+
+insert into public.addon_options (name, price)
+values ('Extra test cheese', 20);
+insert into public.product_addons (product_id, addon_id)
+select p.id, a.id
+from public.products p
+cross join public.addon_options a
+where p.slug = 'golden-fries' and a.name = 'Extra test cheese';
+
+insert into created_order_test (scenario, result)
+select 'with_addon', public.create_order(
+  '{"full_name":"Test Customer","mobile":"09171234567","address":"12 Main Street","purok_landmark":"Purok 1"}'::jsonb,
+  (
+    select jsonb_build_array(jsonb_build_object(
+      'product_id', p.id,
+      'quantity', 2,
+      'addon_ids', jsonb_build_array(a.id)
+    ))
+    from public.products p
+    cross join public.addon_options a
+    where p.slug = 'golden-fries' and a.name = 'Extra test cheese'
+  ),
+  (now() at time zone 'Asia/Manila')::date + 1,
+  (select opening_time from public.business_settings where id = true),
+  ''
+);
+select is(
+  (select (result ->> 'subtotal')::numeric from created_order_test where scenario = 'with_addon'),
+  218::numeric,
+  'server adds selected add-on prices to each product unit'
+);
+select is(
+  (select (result -> 'items' -> 0 ->> 'unit_price')::numeric from created_order_test where scenario = 'with_addon'),
+  109::numeric,
+  'order item stores its base price plus selected add-ons'
+);
+select is(
+  (select result -> 'items' -> 0 -> 'addons' -> 0 ->> 'name' from created_order_test where scenario = 'with_addon'),
+  'Extra test cheese',
+  'order summary preserves the selected add-on snapshot'
 );
 
 select * from finish();

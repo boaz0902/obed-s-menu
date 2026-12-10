@@ -4,10 +4,11 @@ import {
   FunctionsRelayError,
   type User,
 } from "@supabase/supabase-js";
-import type { Category, Product } from "../data";
+import type { Category, Product, ProductAddon } from "../data";
 import type { CartItem, CheckoutDraft } from "../ordering";
 import type {
   BusinessSettingsRow,
+  AddonOptionRow,
   CategoryRow,
   Json,
   OrderItemRow,
@@ -29,6 +30,7 @@ export type OrderItemSummary = {
   image: string;
   unitPrice: number;
   quantity: number;
+  addons: { name: string; price: number }[];
 };
 
 export type OrderSummary = {
@@ -47,11 +49,12 @@ export type OrderSummary = {
 };
 
 export type CreatedOrder = OrderSummary & { trackingToken: string };
-export type AdminProduct = ProductRow;
+export type AdminProduct = ProductRow & { addon_ids: string[] };
 export type ProductInput = Pick<
   ProductRow,
   "category_id" | "name" | "description" | "price" | "image_url" | "badge" | "is_active" | "is_available"
-> & { id?: string; slug?: string };
+> & { id?: string; slug?: string; addon_ids?: string[] };
+export type AddonOptionInput = Pick<AddonOptionRow, "name" | "price" | "is_active"> & { id?: string };
 export type PromotionInput = Pick<
   PromotionRow,
   "title" | "description" | "offer_label" | "image_url" | "call_to_action" | "sort_order" | "is_active"
@@ -103,7 +106,7 @@ export const orderStatuses: OrderStatus[] = [
 
 export async function fetchCatalog(): Promise<Catalog> {
   const client = getSupabaseClient();
-  const [categoryResult, productResult] = await Promise.all([
+  const [categoryResult, productResult, addonResult, productAddonResult] = await Promise.all([
     client
       .from("categories")
       .select("id, name, slug, note, image_url, sort_order")
@@ -114,15 +117,37 @@ export async function fetchCatalog(): Promise<Catalog> {
       .select("id, category_id, name, description, price, image_url, badge, sort_order, is_available")
       .eq("is_active", true)
       .order("sort_order"),
+    client
+      .from("addon_options")
+      .select("id, name, price")
+      .eq("is_active", true)
+      .order("name"),
+    client.from("product_addons").select("product_id, addon_id"),
   ]);
   if (categoryResult.error) throw new Error(categoryResult.error.message);
   if (productResult.error) throw new Error(productResult.error.message);
+  if (addonResult.error) throw new Error(addonResult.error.message);
+  if (productAddonResult.error) throw new Error(productAddonResult.error.message);
 
   const categoryRows = categoryResult.data as Pick<
     CategoryRow,
     "id" | "name" | "slug" | "note" | "image_url" | "sort_order"
   >[];
   const categoryById = new Map(categoryRows.map((category) => [category.id, category]));
+  const addonById = new Map(
+    (addonResult.data as Pick<AddonOptionRow, "id" | "name" | "price">[]).map((addon) => [
+      addon.id,
+      { id: addon.id, name: addon.name, price: addon.price } satisfies ProductAddon,
+    ]),
+  );
+  const addonsByProduct = new Map<string, ProductAddon[]>();
+  for (const link of productAddonResult.data) {
+    const addon = addonById.get(link.addon_id);
+    if (!addon) continue;
+    const current = addonsByProduct.get(link.product_id) ?? [];
+    current.push(addon);
+    addonsByProduct.set(link.product_id, current);
+  }
   const categories: Category[] = categoryRows.map((category, index) => ({
     id: category.id,
     name: category.name,
@@ -145,6 +170,7 @@ export async function fetchCatalog(): Promise<Catalog> {
       price: product.price,
       image: product.image_url,
       isAvailable: product.is_available,
+      ...(addonsByProduct.has(product.id) ? { addons: addonsByProduct.get(product.id) } : {}),
       ...(product.badge ? { badge: product.badge } : {}),
     }];
   });
@@ -163,14 +189,28 @@ export async function fetchCurrentPromotions(): Promise<PromotionRow[]> {
 }
 
 export async function fetchAdminProducts(): Promise<AdminProduct[]> {
-  const { data, error } = await getSupabaseClient()
+  const client = getSupabaseClient();
+  const { data, error } = await client
     .from("products")
     .select("*")
     .order("is_active", { ascending: false })
     .order("sort_order")
     .order("name");
   if (error) throw new Error(error.message);
-  return data;
+  const { data: addonLinks, error: addonError } = await client
+    .from("product_addons")
+    .select("product_id, addon_id");
+  if (addonError) throw new Error(addonError.message);
+  const addonIdsByProduct = new Map<string, string[]>();
+  for (const link of addonLinks) {
+    const current = addonIdsByProduct.get(link.product_id) ?? [];
+    current.push(link.addon_id);
+    addonIdsByProduct.set(link.product_id, current);
+  }
+  return data.map((product) => ({
+    ...product,
+    addon_ids: addonIdsByProduct.get(product.id) ?? [],
+  }));
 }
 
 export async function saveAdminProduct(input: ProductInput): Promise<AdminProduct> {
@@ -190,6 +230,35 @@ export async function saveAdminProduct(input: ProductInput): Promise<AdminProduc
   const result = input.id
     ? await client.from("products").update(values).eq("id", input.id).select("*").single()
     : await client.from("products").insert(values).select("*").single();
+  if (result.error) throw new Error(result.error.message);
+  const { error: addonsError } = await client.rpc("set_product_addons", {
+    p_product_id: result.data.id,
+    p_addon_ids: input.addon_ids ?? [],
+  });
+  if (addonsError) throw new Error(addonsError.message);
+  return { ...result.data, addon_ids: input.addon_ids ?? [] };
+}
+
+export async function fetchAdminAddonOptions(): Promise<AddonOptionRow[]> {
+  const { data, error } = await getSupabaseClient()
+    .from("addon_options")
+    .select("*")
+    .order("is_active", { ascending: false })
+    .order("name");
+  if (error) throw new Error(error.message);
+  return data;
+}
+
+export async function saveAdminAddonOption(input: AddonOptionInput): Promise<AddonOptionRow> {
+  const client = getSupabaseClient();
+  const values = {
+    name: input.name.trim(),
+    price: input.price,
+    is_active: input.is_active,
+  };
+  const result = input.id
+    ? await client.from("addon_options").update(values).eq("id", input.id).select("*").single()
+    : await client.from("addon_options").insert(values).select("*").single();
   if (result.error) throw new Error(result.error.message);
   return result.data;
 }
@@ -303,9 +372,10 @@ export async function submitOrder(
       address: draft.address.trim(),
       purok_landmark: draft.purokLandmark.trim(),
     },
-    p_items: cart.map(({ product, quantity }) => ({
+    p_items: cart.map(({ product, quantity, addons }) => ({
       product_id: product.id,
       quantity,
+      addon_ids: addons.map((addon) => addon.id).sort(),
     })),
     p_delivery_date: draft.deliveryDate,
     p_delivery_time: draft.deliveryTime,
@@ -467,12 +537,22 @@ function parseOrderSummary(value: unknown, includeToken: boolean): OrderSummary 
   }
   const items = value.items.map((item) => {
     if (!isRecord(item)) throw new Error("The server returned an invalid order item.");
+    const addonsValue = item.addons ?? [];
+    if (!Array.isArray(addonsValue)) throw new Error("The server returned an invalid order add-on list.");
+    const addons = addonsValue.map((addon) => {
+      if (!isRecord(addon)) throw new Error("The server returned an invalid order add-on.");
+      return {
+        name: readString(addon, "name"),
+        price: readNumber(addon, "price"),
+      };
+    });
     return {
       productId: readString(item, "product_id"),
       name: readString(item, "product_name"),
       image: readString(item, "product_image_url"),
       unitPrice: readNumber(item, "unit_price"),
       quantity: readNumber(item, "quantity"),
+      addons,
     };
   });
   const summary: OrderSummary = {

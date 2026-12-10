@@ -58,6 +58,15 @@ export type ProductRow = {
   updated_at: string;
 };
 
+export type AddonOptionRow = {
+  id: string;
+  name: string;
+  price: number;
+  is_active: boolean;
+  created_at: string;
+  updated_at: string;
+};
+
 export type OrderStatus =
   | "pending"
   | "accepted"
@@ -110,6 +119,7 @@ export type OrderItemRow = {
   unit_price: number;
   quantity: number;
   line_total: number;
+  addons: { id: string; name: string; price: number }[];
   created_at: string;
 };
 
@@ -143,6 +153,12 @@ export type Database = {
       }>;
       categories: Table<CategoryRow>;
       products: Table<ProductRow>;
+      addon_options: Table<AddonOptionRow>;
+      product_addons: Table<{
+        product_id: string;
+        addon_id: string;
+        created_at: string;
+      }>;
       business_settings: Table<BusinessSettingsRow>;
       orders: Table<OrderRow>;
       order_items: Table<OrderItemRow>;
@@ -203,6 +219,10 @@ export type Database = {
       };
       set_partner_admin: {
         Args: { p_user_id: string; p_enabled: boolean };
+        Returns: undefined;
+      };
+      set_product_addons: {
+        Args: { p_product_id: string; p_addon_ids: string[] };
         Returns: undefined;
       };
       is_admin: { Args: Record<string, never>; Returns: boolean };

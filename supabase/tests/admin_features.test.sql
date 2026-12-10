@@ -1,6 +1,6 @@
 begin;
 set local search_path = public, extensions;
-select plan(10);
+select plan(14);
 
 select ok(
   (select relrowsecurity from pg_class where oid = 'public.promotions'::regclass),
@@ -49,6 +49,24 @@ select ok(
 select ok(
   (select free_delivery_threshold is null from public.business_settings where id = true),
   'free delivery threshold remains unset until configured'
+);
+select ok(
+  (select relrowsecurity from pg_class where oid = 'public.addon_options'::regclass)
+    and (select relrowsecurity from pg_class where oid = 'public.product_addons'::regclass),
+  'add-on catalog and product assignments have RLS enabled'
+);
+select ok(
+  not has_table_privilege('anon', 'public.addon_options', 'insert'),
+  'anonymous customers cannot create add-on options'
+);
+select ok(
+  has_table_privilege('authenticated', 'public.addon_options', 'insert')
+    and has_function_privilege('authenticated', 'public.set_product_addons(uuid,uuid[])', 'execute'),
+  'admins can manage add-on options and product assignments'
+);
+select ok(
+  not has_function_privilege('anon', 'public.set_product_addons(uuid,uuid[])', 'execute'),
+  'anonymous customers cannot change product add-on assignments'
 );
 
 select * from finish();

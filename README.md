@@ -1,6 +1,6 @@
 # Obed's Menu
 
-Mobile-first food ordering for Obed's Menu in Panabo City. The customer catalog and business settings load from Supabase; checkout creates orders through a database RPC that recalculates prices and delivery charges on the server. Cash on delivery is the only payment method.
+Mobile-first food ordering for Obed's Menu in Panabo City. The customer catalog and business settings load from Supabase; checkout creates orders through a database RPC that recalculates product and add-on prices and delivery charges on the server. Cash on delivery is the only payment method.
 
 ## Requirements
 
@@ -37,13 +37,13 @@ Only the project URL and publishable/anon key belong in the frontend. Never put 
    npx supabase db push
    ```
 
-   The migrations create the required tables, sample catalog/settings, RLS policies, secure order RPCs, Realtime publication entries, admin workflows, product image storage, and promotions. Seed menu names, images, descriptions, and prices are examples; review and update them before launch.
+   The migrations create the required tables, sample catalog/settings, RLS policies, secure order RPCs, Realtime publication entries, admin workflows, product image storage, promotions, and reusable product add-ons. Seed menu names, images, descriptions, and prices are examples; review and update them before launch.
 3. Set `.env.local` to the project URL and publishable/anon key. For local Supabase, use the URL and anon key printed by `npx supabase status`.
 4. Run database tests with `npx supabase test db` against the local Supabase stack.
 
 For a hosted project without Docker, you can apply each SQL file in `supabase/migrations/` in filename order using the Dashboard SQL Editor. Run each migration only after the previous one succeeds. Dashboard-applied SQL is not added to the Supabase CLI migration history; do not later run `supabase db push` against that project unless its migration history has been reconciled.
 
-The customer menu is public-read. Checkout calls `create_order`, which accepts product IDs and quantities—not client totals—and calculates current prices, delivery fee, free-delivery eligibility, and order totals in PostgreSQL. Delivery dates, operating days, hours, and slot alignment are validated again by the RPC. Order tracking uses a high-entropy private token; only its SHA-256 hash is stored. The token is placed in the URL fragment (not sent in HTTP requests), so customers should treat the confirmation tracking link as private.
+The customer menu is public-read. Admins can create reusable add-on options with names and prices, then assign them to individual products. Customers can choose any assigned add-ons before adding a product to the bag. Checkout calls `create_order`, which accepts product IDs, quantities, and selected add-on IDs—not client totals—and validates assignments and calculates current prices, delivery fee, free-delivery eligibility, and order totals in PostgreSQL. Orders retain add-on name and price snapshots. Delivery dates, operating days, hours, and slot alignment are validated again by the RPC. Order tracking uses a high-entropy private token; only its SHA-256 hash is stored. The token is placed in the URL fragment (not sent in HTTP requests), so customers should treat the confirmation tracking link as private.
 
 ## Admin accounts
 
@@ -63,7 +63,7 @@ where lower(email) = lower('partner@example.com');
 
 The database permits only one account per role. Authenticated users cannot insert or update `admin_users`; the first Owner must be provisioned through a trusted dashboard/SQL-Editor path. The Owner can grant or revoke the Partner role through the `set_partner_admin` RPC after signing in. Both roles can manage orders and business settings. Product/category write policies are also limited to these roles.
 
-The admin sign-in is at `/admin/login`. Admin routes verify the Supabase session and query the protected role record before rendering. The dashboard reports today's order metrics and completed-order sales; reports exclude orders that are not completed. Incoming orders and status changes use Supabase Realtime. Admins can accept, reject, and update orders, manage products and promotions, upload menu/banner images, and change operating and advance-ordering settings. Product archival preserves order snapshots; sold-out items remain visible but cannot be added to a cart. Promotions are informational and do not alter product prices or order totals. The free-delivery threshold remains unset until the Owner configures it; the database enforces this role restriction.
+The admin sign-in is at `/admin/login`. Admin routes verify the Supabase session and query the protected role record before rendering. The dashboard reports today's order metrics and completed-order sales; reports exclude orders that are not completed. Incoming orders and status changes use Supabase Realtime. Admins can accept, reject, and update orders, manage products, add-on options, and promotions, upload menu/banner images, and change operating and advance-ordering settings. Product archival preserves order snapshots; sold-out items remain visible but cannot be added to a cart. Promotions are informational and do not alter product prices or order totals. The free-delivery threshold remains unset until the Owner configures it; the database enforces this role restriction.
 
 ## Order alerts and PWA
 
@@ -131,6 +131,7 @@ The project is a Vite static site. `vercel.json` sends app routes to the SPA ent
    - `20250101001000_seed_catalog.sql`
    - `20261210000000_admin_dashboard.sql`
    - `20261211000000_notifications_pwa.sql`
+   - `20261212000000_product_addons.sql`
 
    Do not rerun older migrations on a database where they already succeeded. Confirm RLS and Realtime publication settings, create/invite the Owner and Partner Auth users, and provision their `admin_users` roles using the Admin accounts instructions above. Update the example seeded products/prices before opening orders.
 7. Deploy `admin-push-subscriptions` and `order-notifications` to the same Supabase project, set Edge Function secrets as described above, and create the `notifications` insert webhook. Push and SMS must remain unverified/off until a real test order confirms delivery.

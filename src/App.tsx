@@ -42,11 +42,12 @@ import {
   useParams,
   useSearchParams,
 } from "react-router-dom";
-import { formatPrice, type Product } from "./data";
+import { formatPrice, type Product, type ProductAddon } from "./data";
 import { dedupeNotifications } from "./notifications";
 import {
   fetchAdminOrders,
   fetchAdminDashboardSummary,
+  fetchAdminAddonOptions,
   fetchAdminNotifications,
   fetchAdminProducts,
   fetchAdminPromotions,
@@ -55,6 +56,7 @@ import {
   markAdminNotificationRead,
   orderStatuses,
   saveAdminProduct,
+  saveAdminAddonOption,
   saveAdminPromotion,
   signInAdmin,
   submitOrder,
@@ -69,7 +71,7 @@ import {
   type OrderSummary,
 } from "./backend/api";
 import { useBackend } from "./backend/BackendContext";
-import type { BusinessSettingsRow, OrderStatus, PromotionRow } from "./backend/database.types";
+import type { AddonOptionRow, BusinessSettingsRow, OrderStatus, PromotionRow } from "./backend/database.types";
 import { getSupabaseClient, isSupabaseConfigured } from "./backend/supabase";
 import {
   calculateOrderTotals,
@@ -83,6 +85,7 @@ import {
   orderingConfig,
   parseFreeDeliveryThreshold,
   removeCartItem,
+  getCartItemKey,
   updateCartQuantity,
   validateCheckoutDraft,
   type CartItem,
@@ -105,6 +108,7 @@ function App() {
   const [cart, setCart] = useState<CartLine[]>([]);
   const [mobileMenu, setMobileMenu] = useState(false);
   const [cartDrawerOpen, setCartDrawerOpen] = useState(false);
+  const [addonProduct, setAddonProduct] = useState<Product | null>(null);
   const location = useLocation();
   const closeCartDrawer = useCallback(() => setCartDrawerOpen(false), []);
 
@@ -112,20 +116,28 @@ function App() {
   const threshold = settings.free_delivery_threshold;
   const totals = calculateOrderTotals(cart, threshold, settings.delivery_fee);
 
-  const addToCart = (product: Product) =>
-    {
-      setCart((current) => updateCartQuantity(current, product, 1));
-      setCartDrawerOpen(true);
-    };
+  const addToCart = (product: Product) => {
+    if (product.addons?.length) {
+      setAddonProduct(product);
+      return;
+    }
+    addProductToCart(product, []);
+  };
 
-  const changeQuantity = (id: string, change: number) =>
+  const addProductToCart = (product: Product, addons: ProductAddon[]) => {
+    setCart((current) => updateCartQuantity(current, product, 1, addons));
+    setCartDrawerOpen(true);
+    setAddonProduct(null);
+  };
+
+  const changeQuantity = (cartItemKey: string, change: number) =>
     setCart((current) => {
-      const item = current.find((line) => line.product.id === id);
-      return item ? updateCartQuantity(current, item.product, change) : current;
+      const item = current.find((line) => getCartItemKey(line) === cartItemKey);
+      return item ? updateCartQuantity(current, item.product, change, item.addons) : current;
     });
 
-  const removeItem = (id: string) =>
-    setCart((current) => removeCartItem(current, id));
+  const removeItem = (cartItemKey: string) =>
+    setCart((current) => removeCartItem(current, cartItemKey));
 
   const isAdmin = location.pathname.startsWith("/admin");
 
@@ -164,6 +176,13 @@ function App() {
             onChangeQuantity={changeQuantity}
             onRemove={removeItem}
           />
+          {addonProduct && (
+            <AddonPicker
+              product={addonProduct}
+              onClose={() => setAddonProduct(null)}
+              onAdd={(addons) => addProductToCart(addonProduct, addons)}
+            />
+          )}
         </>
       )}
       <Routes>
@@ -424,13 +443,18 @@ function CartDrawer({
             ) : (
               <>
                 <div className="cart-drawer-items">
-                  {cart.map(({ product, quantity }) => (
-                    <article className="drawer-line" key={product.id}>
-                      <img src={product.image} alt="" />
-                      <div className="drawer-line-info"><span className="product-category">{product.category}</span><b>{product.name}</b><strong>{formatPrice(product.price * quantity)}</strong><div className="quantity-control"><button type="button" aria-label={`Remove one ${product.name}`} onClick={() => onChangeQuantity(product.id, -1)}><Minus size={12} /></button><span>{quantity}</span><button type="button" aria-label={`Add one ${product.name}`} onClick={() => onChangeQuantity(product.id, 1)}><Plus size={12} /></button></div></div>
-                      <button type="button" className="remove-line" aria-label={`Remove ${product.name} from bag`} onClick={() => onRemove(product.id)}><Trash2 size={15} /></button>
-                    </article>
-                  ))}
+                  {cart.map((item) => {
+                    const { product, quantity, addons } = item;
+                    const cartItemKey = getCartItemKey(item);
+                    const unitPrice = product.price + addons.reduce((sum, addon) => sum + addon.price, 0);
+                    return (
+                      <article className="drawer-line" key={cartItemKey}>
+                        <img src={product.image} alt="" />
+                        <div className="drawer-line-info"><span className="product-category">{product.category}</span><b>{product.name}</b>{addons.length > 0 && <small>{addons.map((addon) => addon.name).join(", ")}</small>}<strong>{formatPrice(unitPrice * quantity)}</strong><div className="quantity-control"><button type="button" aria-label={`Remove one ${product.name}`} onClick={() => onChangeQuantity(cartItemKey, -1)}><Minus size={12} /></button><span>{quantity}</span><button type="button" aria-label={`Add one ${product.name}`} onClick={() => onChangeQuantity(cartItemKey, 1)}><Plus size={12} /></button></div></div>
+                        <button type="button" className="remove-line" aria-label={`Remove ${product.name} from bag`} onClick={() => onRemove(cartItemKey)}><Trash2 size={15} /></button>
+                      </article>
+                    );
+                  })}
                 </div>
                 <div className="cart-drawer-bottom">
                   <OrderTotalsSummary totals={totals} threshold={threshold} />
@@ -683,9 +707,65 @@ function ProductCard({
       </div>
       <div className="product-info">
         <div><span className="product-category">{product.category}</span><h3>{product.name}</h3><p>{product.description}</p></div>
-        <strong>{formatPrice(product.price)}</strong>
+        <strong>{product.addons?.length ? `From ${formatPrice(product.price)}` : formatPrice(product.price)}</strong>
       </div>
     </motion.article>
+  );
+}
+
+function AddonPicker({
+  product,
+  onClose,
+  onAdd,
+}: {
+  product: Product;
+  onClose: () => void;
+  onAdd: (addons: ProductAddon[]) => void;
+}) {
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const addons = product.addons ?? [];
+  const selectedAddons = addons.filter((addon) => selectedIds.includes(addon.id));
+  const total = product.price + selectedAddons.reduce((sum, addon) => sum + addon.price, 0);
+
+  useEffect(() => {
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (event.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", closeOnEscape);
+    return () => window.removeEventListener("keydown", closeOnEscape);
+  }, [onClose]);
+
+  return (
+    <div className="addon-picker-backdrop" onMouseDown={(event) => {
+      if (event.target === event.currentTarget) onClose();
+    }}>
+      <section className="addon-picker" role="dialog" aria-modal="true" aria-labelledby="addon-picker-title">
+        <button type="button" className="drawer-close addon-picker-close" aria-label="Close add-on options" onClick={onClose}><X size={18} /></button>
+        <span className="eyebrow"><span className="eyebrow-line" /> MAKE IT YOURS</span>
+        <h2 id="addon-picker-title">{product.name}</h2>
+        <p>Choose any add-ons you&apos;d like.</p>
+        <div className="addon-picker-options">
+          {addons.map((addon) => (
+            <label key={addon.id}>
+              <input
+                type="checkbox"
+                checked={selectedIds.includes(addon.id)}
+                onChange={(event) => setSelectedIds((current) =>
+                  event.target.checked
+                    ? [...current, addon.id]
+                    : current.filter((id) => id !== addon.id)
+                )}
+              />
+              <span>{addon.name}</span>
+              <b>+{formatPrice(addon.price)}</b>
+            </label>
+          ))}
+        </div>
+        <button type="button" className="button button-gold button-full" onClick={() => onAdd(selectedAddons)}>
+          Add to bag · {formatPrice(total)} <ShoppingBag size={15} />
+        </button>
+      </section>
+    </div>
   );
 }
 
@@ -754,18 +834,23 @@ function CartPage({
       ) : (
         <div className="cart-layout">
           <div className="cart-lines">
-            {cart.map(({ product, quantity }) => (
-              <article className="cart-line" key={product.id}>
-                <img src={product.image} alt="" />
-                <div className="cart-line-copy"><span className="product-category">{product.category}</span><h3>{product.name}</h3><strong>{formatPrice(product.price * quantity)}</strong></div>
-                <div className="quantity-control">
-                  <button type="button" aria-label={`Remove one ${product.name}`} onClick={() => onChangeQuantity(product.id, -1)}><Minus size={13} /></button>
-                  <span>{quantity}</span>
-                  <button type="button" aria-label={`Add one ${product.name}`} onClick={() => onChangeQuantity(product.id, 1)}><Plus size={13} /></button>
-                </div>
-                <button type="button" className="cart-remove-button" aria-label={`Remove ${product.name} from bag`} onClick={() => onRemove(product.id)}><Trash2 size={15} /></button>
-              </article>
-            ))}
+            {cart.map((item) => {
+              const { product, quantity, addons } = item;
+              const cartItemKey = getCartItemKey(item);
+              const unitPrice = product.price + addons.reduce((sum, addon) => sum + addon.price, 0);
+              return (
+                <article className="cart-line" key={cartItemKey}>
+                  <img src={product.image} alt="" />
+                  <div className="cart-line-copy"><span className="product-category">{product.category}</span><h3>{product.name}</h3>{addons.length > 0 && <small className="cart-line-addons">Add-ons: {addons.map((addon) => addon.name).join(", ")}</small>}<strong>{formatPrice(unitPrice * quantity)}</strong></div>
+                  <div className="quantity-control">
+                    <button type="button" aria-label={`Remove one ${product.name}`} onClick={() => onChangeQuantity(cartItemKey, -1)}><Minus size={13} /></button>
+                    <span>{quantity}</span>
+                    <button type="button" aria-label={`Add one ${product.name}`} onClick={() => onChangeQuantity(cartItemKey, 1)}><Plus size={13} /></button>
+                  </div>
+                  <button type="button" className="cart-remove-button" aria-label={`Remove ${product.name} from bag`} onClick={() => onRemove(cartItemKey)}><Trash2 size={15} /></button>
+                </article>
+              );
+            })}
             <p className="delivery-note"><span>✳</span> {threshold === null ? `A flat ${formatPrice(totals.deliveryFee)} delivery fee applies.` : totals.qualifiesForFreeDelivery ? "Your order qualifies for free delivery." : `Add ${formatPrice(totals.amountUntilFreeDelivery ?? 0)} more for free delivery.`}</p>
           </div>
           <aside className="order-summary"><span className="eyebrow">A quick little recap</span><h2>Your order</h2><OrderTotalsSummary totals={totals} threshold={threshold} /><Link className="button button-gold button-full" to="/checkout">On to checkout <ArrowRight size={16} /></Link><p>Cash on delivery only · Pay when it arrives</p></aside>
@@ -916,12 +1001,16 @@ function CheckoutPage({
         <aside className="order-summary checkout-summary">
           <span className="eyebrow">A quick little recap</span>
           <h2>Your order</h2>
-          {cart.map(({ product, quantity }) => (
-            <div className="checkout-item" key={product.id}>
-              <span>{quantity} × {product.name}</span>
-              <b>{formatPrice(product.price * quantity)}</b>
-            </div>
-          ))}
+          {cart.map((item) => {
+            const { product, quantity, addons } = item;
+            const unitPrice = product.price + addons.reduce((sum, addon) => sum + addon.price, 0);
+            return (
+              <div className="checkout-item" key={getCartItemKey(item)}>
+                <span>{quantity} × {product.name}{addons.length > 0 && <small>{addons.map((addon) => addon.name).join(", ")}</small>}</span>
+                <b>{formatPrice(unitPrice * quantity)}</b>
+              </div>
+            );
+          })}
           <OrderTotalsSummary totals={totals} threshold={threshold} />
           <p>Cash on delivery only · Pay when it arrives</p>
         </aside>
@@ -1101,7 +1190,7 @@ function OrderDetails({
   return (
     <section className="order-details" aria-label="Order summary">
       <div className="order-details-heading"><div><span className="eyebrow">A quick little recap</span><h2>Your order</h2></div><span className="order-status"><i /> {formatOrderStatus(order.status)}</span></div>
-      <div className="order-detail-items">{order.items.map((item) => <div className="order-detail-item" key={item.productId}><img src={item.image} alt="" /><span>{item.quantity} × {item.name}</span><b>{formatPrice(item.unitPrice * item.quantity)}</b></div>)}</div>
+      <div className="order-detail-items">{order.items.map((item, index) => <div className="order-detail-item" key={`${item.productId}-${index}`}><img src={item.image} alt="" /><span>{item.quantity} × {item.name}{item.addons.length > 0 && <small>{item.addons.map((addon) => addon.name).join(", ")}</small>}</span><b>{formatPrice(item.unitPrice * item.quantity)}</b></div>)}</div>
       <div className="order-detail-delivery"><div><span>Delivery date</span><b>{formatDeliveryDate(order.deliveryDate)}</b></div><div><span>Delivery window · {order.timezone}</span><b>{formatDeliveryTime(order.deliveryTime, order.slotIntervalMinutes)}</b></div><div><span>Payment</span><b>Cash on delivery</b></div></div>
       <div className="summary-row"><span>Subtotal</span><b>{formatPrice(order.subtotal)}</b></div>
       {order.discount > 0 && <div className="summary-row"><span>Discount</span><b>−{formatPrice(order.discount)}</b></div>}
@@ -1776,7 +1865,7 @@ function AdminOrders() {
               <div className="admin-order-meta"><span><CalendarDays size={13} /> {formatDeliveryDate(order.delivery_date)} · {formatDeliveryTime(order.delivery_time, order.slot_interval_minutes)}</span><b>{formatPrice(order.total)} · {order.payment_method}</b></div>
               <div className="admin-order-info-grid">
                 <div><span>Delivery address</span><b>{order.delivery_address}</b><small>{order.purok_landmark}</small></div>
-                <div><span>Order items</span>{order.items.map((item) => <small key={item.id}>{item.quantity} × {item.product_name} · {formatPrice(item.line_total)}</small>)}</div>
+                <div><span>Order items</span>{order.items.map((item) => <small key={item.id}>{item.quantity} × {item.product_name}{item.addons.length > 0 ? ` (${item.addons.map((addon) => addon.name).join(", ")})` : ""} · {formatPrice(item.line_total)}</small>)}</div>
                 <div><span>Payment summary</span><small>Subtotal · {formatPrice(order.subtotal)}</small><small>Delivery · {order.delivery_fee === 0 ? "Free" : formatPrice(order.delivery_fee)}</small>{order.discount > 0 && <small>Discount · −{formatPrice(order.discount)}</small>}<b>Total · {formatPrice(order.total)}</b></div>
                 <div><span>Customer note</span><small>{order.order_notes || "No special instructions."}</small></div>
               </div>
@@ -1810,6 +1899,14 @@ type ProductEditorDraft = {
   badge: string;
   is_active: boolean;
   is_available: boolean;
+  addon_ids: string[];
+};
+
+type AddonEditorDraft = {
+  id?: string;
+  name: string;
+  price: string;
+  is_active: boolean;
 };
 
 function AdminProducts({
@@ -1821,6 +1918,8 @@ function AdminProducts({
 }) {
   const [products, setProducts] = useState<AdminProduct[]>([]);
   const [draft, setDraft] = useState<ProductEditorDraft | null>(null);
+  const [addonOptions, setAddonOptions] = useState<AddonOptionRow[]>([]);
+  const [addonDraft, setAddonDraft] = useState<AddonEditorDraft | null>(null);
   const [imageFile, setImageFile] = useState<File | null>(null);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -1828,13 +1927,23 @@ function AdminProducts({
   const categoryNames = new Map(categories.map((category) => [category.id, category.name]));
 
   async function loadProducts() {
-    setProducts(await fetchAdminProducts());
+    const [nextProducts, nextAddons] = await Promise.all([
+      fetchAdminProducts(),
+      fetchAdminAddonOptions(),
+    ]);
+    setProducts(nextProducts);
+    setAddonOptions(nextAddons);
   }
 
   useEffect(() => {
     let active = true;
-    fetchAdminProducts()
-      .then((items) => { if (active) setProducts(items); })
+    Promise.all([fetchAdminProducts(), fetchAdminAddonOptions()])
+      .then(([items, addons]) => {
+        if (active) {
+          setProducts(items);
+          setAddonOptions(addons);
+        }
+      })
       .catch((cause: unknown) => { if (active) setError(cause instanceof Error ? cause.message : "Could not load products."); })
       .finally(() => { if (active) setLoading(false); });
     return () => { active = false; };
@@ -1850,6 +1959,7 @@ function AdminProducts({
       badge: "",
       is_active: true,
       is_available: true,
+      addon_ids: [],
     });
     setImageFile(null);
     setError("");
@@ -1867,6 +1977,7 @@ function AdminProducts({
       badge: product.badge ?? "",
       is_active: product.is_active,
       is_available: product.is_available,
+      addon_ids: product.addon_ids,
     });
     setImageFile(null);
     setError("");
@@ -1899,6 +2010,7 @@ function AdminProducts({
         badge: draft.badge,
         is_active: draft.is_active,
         is_available: draft.is_available,
+        addon_ids: draft.addon_ids,
       });
       await Promise.all([loadProducts(), onCatalogChange()]);
       setDraft(null);
@@ -1924,6 +2036,7 @@ function AdminProducts({
         badge: product.badge,
         is_active: changes.is_active ?? product.is_active,
         is_available: changes.is_available ?? product.is_available,
+        addon_ids: product.addon_ids,
       });
       await Promise.all([loadProducts(), onCatalogChange()]);
     } catch (cause) {
@@ -1931,10 +2044,93 @@ function AdminProducts({
     }
   }
 
+  async function saveAddon(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!addonDraft || saving) return;
+    const price = Number(addonDraft.price);
+    if (!Number.isSafeInteger(price) || price < 0) {
+      setError("Enter a whole-number add-on price of zero or more.");
+      return;
+    }
+    if (!addonDraft.name.trim()) {
+      setError("Enter a name for the add-on.");
+      return;
+    }
+    setSaving(true);
+    setError("");
+    try {
+      await saveAdminAddonOption({
+        ...(addonDraft.id ? { id: addonDraft.id } : {}),
+        name: addonDraft.name,
+        price,
+        is_active: addonDraft.is_active,
+      });
+      await Promise.all([loadProducts(), onCatalogChange()]);
+      setAddonDraft(null);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Could not save add-on.");
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function saveAddonOptionStatus(addon: AddonOptionRow) {
+    setError("");
+    try {
+      await saveAdminAddonOption({ ...addon, is_active: !addon.is_active });
+      await Promise.all([loadProducts(), onCatalogChange()]);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Could not update add-on availability.");
+    }
+  }
+
+  function editAddon(addon: AddonOptionRow) {
+    setAddonDraft({
+      id: addon.id,
+      name: addon.name,
+      price: String(addon.price),
+      is_active: addon.is_active,
+    });
+    setError("");
+  }
+
+  function toggleProductAddon(addonId: string, checked: boolean) {
+    if (!draft) return;
+    setDraft({
+      ...draft,
+      addon_ids: checked
+        ? [...draft.addon_ids, addonId]
+        : draft.addon_ids.filter((id) => id !== addonId),
+    });
+  }
+
   return (
     <section className="admin-panel admin-list-panel">
       <div className="panel-title"><div><span className="eyebrow">YOUR MENU, YOUR WAY</span><h3>Products</h3></div><button type="button" className="admin-action-button accept" onClick={startNewProduct}><Plus size={14} /> Add product</button></div>
       {error && <p className="form-notice error-notice" role="alert">{error}</p>}
+      <section className="addon-admin-section">
+        <div className="panel-title"><div><span className="eyebrow">CUSTOMIZE THE MENU</span><h3>Add-on options</h3></div><button type="button" className="admin-action-button accept" onClick={() => setAddonDraft({ name: "", price: "", is_active: true })}><Plus size={14} /> Add option</button></div>
+        <p className="admin-list-note">Create reusable add-ons here, then select which ones each product can include.</p>
+        {addonDraft && (
+          <form className="admin-addon-form" onSubmit={(event) => void saveAddon(event)}>
+            <label>Add-on name<input required maxLength={80} value={addonDraft.name} onChange={(event) => setAddonDraft({ ...addonDraft, name: event.target.value })} /></label>
+            <label>Price (₱)<input type="number" min="0" step="1" required value={addonDraft.price} onChange={(event) => setAddonDraft({ ...addonDraft, price: event.target.value })} /></label>
+            {addonDraft.id && <label className="admin-addon-active"><input type="checkbox" checked={addonDraft.is_active} onChange={(event) => setAddonDraft({ ...addonDraft, is_active: event.target.checked })} /> Available</label>}
+            <div className="admin-addon-actions"><button className="admin-action-button accept" type="submit" disabled={saving}>{saving ? "Saving…" : "Save option"}</button><button type="button" className="admin-action-button" onClick={() => setAddonDraft(null)}>Cancel</button></div>
+          </form>
+        )}
+        {addonOptions.length === 0 ? <p className="admin-list-note">No add-ons yet.</p> : (
+          <div className="addon-admin-list">
+            {addonOptions.map((addon) => (
+              <div className={`addon-admin-row${addon.is_active ? "" : " addon-inactive"}`} key={addon.id}>
+                <span>{addon.name}</span><b>{formatPrice(addon.price)}</b><small>{addon.is_active ? "Available" : "Archived"}</small>
+                <button type="button" className="admin-action-button" onClick={() => editAddon(addon)}><Pencil size={13} /> Edit</button>
+                <button type="button" className="admin-action-button" onClick={() => void saveAddonOptionStatus(addon)}>{addon.is_active ? "Archive" : "Restore"}</button>
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
       {draft && (
         <form className="admin-editor-form" onSubmit={(event) => void saveProduct(event)}>
           <div className="panel-title"><div><span className="eyebrow">{draft.id ? "EDIT MENU ITEM" : "NEW MENU ITEM"}</span><h3>{draft.id ? draft.name : "Add a product"}</h3></div><button type="button" className="admin-close-button" onClick={() => setDraft(null)} aria-label="Close product editor"><X size={17} /></button></div>
@@ -1947,6 +2143,14 @@ function AdminProducts({
             <label className="admin-form-wide">Image URL<input type="url" value={draft.image_url} onChange={(event) => setDraft({ ...draft, image_url: event.target.value })} placeholder="https://…" /></label>
             <label className="admin-form-wide image-file-label"><ImagePlus size={16} /> Upload image (JPG, PNG, WebP · max 5 MB)<input type="file" accept="image/jpeg,image/png,image/webp" onChange={(event) => setImageFile(event.target.files?.[0] ?? null)} /></label>
           </div>
+          <fieldset className="admin-addon-assignment">
+            <legend>Available add-ons</legend>
+            {addonOptions.filter((addon) => addon.is_active || draft.addon_ids.includes(addon.id)).length === 0
+              ? <p className="admin-list-note">Create an add-on option above to make it available for this product.</p>
+              : addonOptions.filter((addon) => addon.is_active || draft.addon_ids.includes(addon.id)).map((addon) => (
+                <label key={addon.id}><input type="checkbox" checked={draft.addon_ids.includes(addon.id)} disabled={!addon.is_active && !draft.addon_ids.includes(addon.id)} onChange={(event) => toggleProductAddon(addon.id, event.target.checked)} /><span>{addon.name}{!addon.is_active && " (archived)"}</span><b>+{formatPrice(addon.price)}</b></label>
+              ))}
+          </fieldset>
           <div className="admin-inline-settings"><label><input type="checkbox" checked={draft.is_active} onChange={(event) => setDraft({ ...draft, is_active: event.target.checked })} /> Listed on customer menu</label><label><input type="checkbox" checked={draft.is_available} onChange={(event) => setDraft({ ...draft, is_available: event.target.checked })} /> Available to order</label></div>
           <button className="button button-gold" type="submit" disabled={saving}>{saving ? "Saving…" : "Save product"} <Check size={14} /></button>
         </form>

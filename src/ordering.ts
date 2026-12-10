@@ -1,6 +1,6 @@
-import type { Product } from "./data";
+import type { Product, ProductAddon } from "./data";
 
-export type CartItem = { product: Product; quantity: number };
+export type CartItem = { product: Product; quantity: number; addons: ProductAddon[] };
 
 export type OrderingConfig = {
   timezone: string;
@@ -52,7 +52,10 @@ export function calculateOrderTotals(
 ): OrderTotals {
   const itemCount = cart.reduce((total, item) => total + item.quantity, 0);
   const subtotal = cart.reduce(
-    (total, item) => total + item.product.price * item.quantity,
+    (total, item) =>
+      total +
+      (item.product.price + item.addons.reduce((sum, addon) => sum + addon.price, 0)) *
+        item.quantity,
     0,
   );
   const hasThreshold =
@@ -86,23 +89,29 @@ export function updateCartQuantity(
   cart: CartItem[],
   product: Product,
   change: number,
+  addons: ProductAddon[] = [],
 ): CartItem[] {
-  const existing = cart.find((item) => item.product.id === product.id);
+  const key = getCartItemKey({ product, quantity: 1, addons });
+  const existing = cart.find((item) => getCartItemKey(item) === key);
   if (!existing) {
-    return change > 0 ? [...cart, { product, quantity: change }] : cart;
+    return change > 0 ? [...cart, { product, quantity: change, addons }] : cart;
   }
 
   return cart
     .map((item) =>
-      item.product.id === product.id
+      getCartItemKey(item) === key
         ? { ...item, quantity: item.quantity + change }
         : item,
     )
     .filter((item) => item.quantity > 0);
 }
 
-export function removeCartItem(cart: CartItem[], productId: string): CartItem[] {
-  return cart.filter((item) => item.product.id !== productId);
+export function getCartItemKey(item: CartItem): string {
+  return `${item.product.id}:${item.addons.map((addon) => addon.id).sort().join(",")}`;
+}
+
+export function removeCartItem(cart: CartItem[], cartItemKey: string): CartItem[] {
+  return cart.filter((item) => getCartItemKey(item) !== cartItemKey);
 }
 
 export function getManilaDateTime(
