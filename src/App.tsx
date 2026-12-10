@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import {
   ArrowDown,
@@ -101,6 +101,25 @@ import type { Session } from "@supabase/supabase-js";
 type CartLine = CartItem;
 type AdminPage = "Dashboard" | "Orders" | "Products" | "Promotions" | "Settings";
 
+type InstallPromptEvent = Event & {
+  prompt: () => Promise<void>;
+  userChoice: Promise<{ outcome: "accepted" | "dismissed"; platform: string }>;
+};
+
+type InstallAppContextValue = {
+  canInstall: boolean;
+  installed: boolean;
+  installError: string;
+  install: () => Promise<void>;
+};
+
+const InstallAppContext = createContext<InstallAppContextValue>({
+  canInstall: false,
+  installed: false,
+  installError: "",
+  install: async () => {},
+});
+
 const reveal = {
   hidden: { opacity: 0, y: 22 },
   visible: { opacity: 1, y: 0, transition: { duration: 0.6, ease: [0.22, 1, 0.36, 1] as const } },
@@ -108,11 +127,48 @@ const reveal = {
 
 function App() {
   const { status, error, catalog, promotions, settings, ordering } = useBackend();
+  const [installPrompt, setInstallPrompt] = useState<InstallPromptEvent | null>(null);
+  const [installed, setInstalled] = useState(() =>
+    window.matchMedia("(display-mode: standalone)").matches ||
+    (navigator as Navigator & { standalone?: boolean }).standalone === true,
+  );
+  const [installError, setInstallError] = useState("");
   const [cart, setCart] = useState<CartLine[]>([]);
   const [mobileMenu, setMobileMenu] = useState(false);
   const [cartDrawerOpen, setCartDrawerOpen] = useState(false);
   const location = useLocation();
   const closeCartDrawer = useCallback(() => setCartDrawerOpen(false), []);
+
+  useEffect(() => {
+    const handleInstallPrompt = (event: Event) => {
+      event.preventDefault();
+      setInstallPrompt(event as InstallPromptEvent);
+    };
+    const handleInstalled = () => {
+      setInstallPrompt(null);
+      setInstalled(true);
+      setInstallError("");
+    };
+    window.addEventListener("beforeinstallprompt", handleInstallPrompt);
+    window.addEventListener("appinstalled", handleInstalled);
+    return () => {
+      window.removeEventListener("beforeinstallprompt", handleInstallPrompt);
+      window.removeEventListener("appinstalled", handleInstalled);
+    };
+  }, []);
+
+  const install = useCallback(async () => {
+    if (!installPrompt) return;
+    try {
+      await installPrompt.prompt();
+      const choice = await installPrompt.userChoice;
+      setInstallPrompt(null);
+      setInstallError("");
+      if (choice.outcome === "accepted") setInstalled(true);
+    } catch (cause) {
+      setInstallError(cause instanceof Error ? cause.message : "Could not open the installation prompt.");
+    }
+  }, [installPrompt]);
 
   const count = cart.reduce((total, item) => total + item.quantity, 0);
   const threshold = settings.free_delivery_threshold;
@@ -149,8 +205,15 @@ function App() {
   const isAdmin = location.pathname.startsWith("/admin");
 
   return (
+    <InstallAppContext.Provider value={{
+      canInstall: Boolean(installPrompt),
+      installed,
+      installError,
+      install,
+    }}>
     <div className={isAdmin ? "app admin-app" : "app"}>
       <ScrollToTop />
+      <InstallAppPrompt />
       {!isAdmin && (
         <>
           <Header
@@ -173,7 +236,6 @@ function App() {
           {status === "ready" && !settings.is_available && (
             <div className="backend-notice" role="status">Online ordering is temporarily unavailable.</div>
           )}
-          <InstallAppPrompt />
           <CartDrawer
             open={cartDrawerOpen}
             onClose={closeCartDrawer}
@@ -238,6 +300,7 @@ function App() {
         <Route path="*" element={<NotFound />} />
       </Routes>
     </div>
+    </InstallAppContext.Provider>
   );
 }
 
@@ -251,47 +314,18 @@ function ScrollToTop() {
   return null;
 }
 
-type InstallPromptEvent = Event & {
-  prompt: () => Promise<void>;
-  userChoice: Promise<{ outcome: "accepted" | "dismissed"; platform: string }>;
-};
-
 function InstallAppPrompt() {
-  const [installPrompt, setInstallPrompt] = useState<InstallPromptEvent | null>(null);
-  const [installError, setInstallError] = useState("");
-
-  useEffect(() => {
-    const handleInstallPrompt = (event: Event) => {
-      event.preventDefault();
-      setInstallPrompt(event as InstallPromptEvent);
-    };
-    const handleInstalled = () => setInstallPrompt(null);
-    window.addEventListener("beforeinstallprompt", handleInstallPrompt);
-    window.addEventListener("appinstalled", handleInstalled);
-    return () => {
-      window.removeEventListener("beforeinstallprompt", handleInstallPrompt);
-      window.removeEventListener("appinstalled", handleInstalled);
-    };
-  }, []);
-
-  if (!installPrompt) return null;
-  const prompt = installPrompt;
-  async function install() {
-    try {
-      await prompt.prompt();
-      await prompt.userChoice;
-      setInstallPrompt(null);
-      setInstallError("");
-    } catch (cause) {
-      setInstallError(cause instanceof Error ? cause.message : "Could not open the installation prompt.");
-    }
-  }
+  const { canInstall, installed, installError, install } = useContext(InstallAppContext);
+  const { pathname } = useLocation();
+  const [dismissed, setDismissed] = useState(false);
+  useEffect(() => setDismissed(false), [canInstall]);
+  if (!canInstall || installed || pathname.startsWith("/admin") || dismissed) return null;
   return (
     <aside className="pwa-install-banner" aria-label="Install Obed's Menu">
       <span className="pwa-install-icon"><Smartphone size={17} /></span>
       <span><b>Take us with you</b><small>{installError || "Install Obed's Menu on this device."}</small></span>
       <button type="button" className="pwa-install-action" onClick={() => void install()}>Install</button>
-      <button type="button" className="pwa-install-dismiss" aria-label="Dismiss install prompt" onClick={() => setInstallPrompt(null)}><X size={15} /></button>
+      <button type="button" className="pwa-install-dismiss" aria-label="Dismiss install prompt" onClick={() => setDismissed(true)}><X size={15} /></button>
     </aside>
   );
 }
@@ -2546,7 +2580,39 @@ function AdminSettings({
       </form>
     </section>
     <AdminNotificationSettings role={role} />
+    <AdminInstallSettings />
     </>
+  );
+}
+
+function AdminInstallSettings() {
+  const { canInstall, installed, installError, install } = useContext(InstallAppContext);
+
+  return (
+    <section className="admin-panel settings-panel">
+      <div className="panel-title">
+        <div><span className="eyebrow">YOUR DEVICE</span><h3>Install admin app</h3></div>
+        <span className="preview-label">{installed ? "INSTALLED" : "OPTIONAL"}</span>
+      </div>
+      <div className="admin-install-option">
+        <span className="admin-install-icon"><Smartphone size={19} /></span>
+        <div>
+          <b>{installed ? "Obed’s Menu is installed on this device" : "Add Obed’s Menu to this device"}</b>
+          <p>The installed app opens the same site, including the admin dashboard after you sign in.</p>
+        </div>
+        {canInstall && !installed && (
+          <button type="button" className="button button-outline notification-device-button" onClick={() => void install()}>
+            <Smartphone size={15} /> Install on this device
+          </button>
+        )}
+      </div>
+      {!installed && !canInstall && (
+        <p className="field-note admin-install-help">
+          If no install button appears, open this site in your browser’s menu and choose “Install app” or “Add to Home Screen.” Installation is available only in supported browsers over HTTPS (or localhost).
+        </p>
+      )}
+      {installError && <p className="form-notice error-notice" role="alert">{installError}</p>}
+    </section>
   );
 }
 

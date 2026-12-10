@@ -701,6 +701,13 @@ h1 em, h2 em { color: var(--gold-light); font-weight: 500; }
 .notification-device-button { min-height: 37px; margin-top: 4px; color: #625e53; border-color: #ded8ca; }
 .notification-device-summary { width: 100%; display: flex; flex-wrap: wrap; gap: 7px; }
 .notification-device-summary span { padding: 6px 8px; color: #777165; background: #f0eee7; font-size: 8px; }
+.admin-install-option { display: flex; align-items: center; gap: 13px; flex-wrap: wrap; }
+.admin-install-icon { width: 40px; height: 40px; flex: 0 0 auto; display: grid; place-items: center; border: 1px solid #e8dfcb; color: #9c8150; background: #f5f1e7; }
+.admin-install-option > div { min-width: 180px; flex: 1; }
+.admin-install-option > div b { display: block; color: #59574e; font-size: 10px; font-weight: 500; }
+.admin-install-option > div p, .admin-install-help { margin: 5px 0 0; color: #89867d; font-size: 8px; line-height: 1.65; }
+.admin-install-option .notification-device-button { margin: 0; }
+.admin-install-help { max-width: 680px; margin-top: 12px; }
 .pwa-install-banner { max-width: 370px; padding: 12px; position: fixed; z-index: 50; right: 16px; bottom: 16px; display: flex; align-items: center; gap: 10px; border: 1px solid rgba(201,169,110,.5); background: #1b1b17; box-shadow: 0 12px 35px rgba(0,0,0,.32); }
 .pwa-install-icon { width: 31px; height: 31px; flex: 0 0 31px; display: grid; place-items: center; color: #ddc18d; border: 1px solid rgba(201,169,110,.42); }
 .pwa-install-banner > span:nth-child(2) { min-width: 0; flex: 1; display: flex; flex-direction: column; gap: 3px; }
