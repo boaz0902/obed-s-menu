@@ -43,7 +43,7 @@ Only the project URL and publishable/anon key belong in the frontend. Never put 
 
 For a hosted project without Docker, you can apply each SQL file in `supabase/migrations/` in filename order using the Dashboard SQL Editor. Run each migration only after the previous one succeeds. Dashboard-applied SQL is not added to the Supabase CLI migration history; do not later run `supabase db push` against that project unless its migration history has been reconciled.
 
-The customer menu is public-read. Admins can create reusable add-on options with names and prices, then assign them to individual products. Customers can choose any assigned add-ons before adding a product to the bag. Checkout calls `create_order`, which accepts product IDs, quantities, and selected add-on IDs—not client totals—and validates assignments and calculates current prices, delivery fee, free-delivery eligibility, and order totals in PostgreSQL. Orders retain add-on name and price snapshots. Delivery dates, operating days, hours, and slot alignment are validated again by the RPC. Order tracking uses a high-entropy private token; only its SHA-256 hash is stored. The token is placed in the URL fragment (not sent in HTTP requests), so customers should treat the confirmation tracking link as private.
+The customer menu is public-read. Admins can create reusable flavor choices with names and extra-flavor prices, then assign them to individual products. Customers choose one included flavor in the cart drawer or cart page; any additional selected flavors are charged at their configured price per item. Checkout calls `create_order`, which accepts product IDs, quantities, and flavor IDs—not client totals—and validates assignments and calculates current prices, delivery fee, free-delivery eligibility, and order totals in PostgreSQL. Orders retain included/extra flavor name and price snapshots. Delivery dates, operating days, hours, and slot alignment are validated again by the RPC. Order tracking uses a high-entropy private token; only its SHA-256 hash is stored. The token is placed in the URL fragment (not sent in HTTP requests), so customers should treat the confirmation tracking link as private.
 
 ## Admin accounts
 
@@ -63,7 +63,7 @@ where lower(email) = lower('partner@example.com');
 
 The database permits only one account per role. Authenticated users cannot insert or update `admin_users`; the first Owner must be provisioned through a trusted dashboard/SQL-Editor path. The Owner can grant or revoke the Partner role through the `set_partner_admin` RPC after signing in. Both roles can manage orders and business settings. Product/category write policies are also limited to these roles.
 
-The admin sign-in is at `/admin/login`. Admin routes verify the Supabase session and query the protected role record before rendering. The dashboard reports today's order metrics and completed-order sales; reports exclude orders that are not completed. Incoming orders and status changes use Supabase Realtime. Admins can accept, reject, and update orders, manage products, add-on options, and promotions, upload menu/banner images, and change operating and advance-ordering settings. Product archival preserves order snapshots; sold-out items remain visible but cannot be added to a cart. Promotions are informational and do not alter product prices or order totals. The free-delivery threshold remains unset until the Owner configures it; the database enforces this role restriction.
+The admin sign-in is at `/admin/login`. Admin routes verify the Supabase session and query the protected role record before rendering. The dashboard reports today's order metrics and completed-order sales; reports exclude orders that are not completed. Incoming orders and status changes use Supabase Realtime. Admins can accept, reject, and update orders, manage products, flavor choices, and promotions, upload menu/banner images, and change operating and advance-ordering settings. Product archival preserves order snapshots; sold-out items remain visible but cannot be added to a cart. Promotions are informational and do not alter product prices or order totals. The free-delivery threshold remains unset until the Owner configures it; the database enforces this role restriction.
 
 ## Order alerts and PWA
 
@@ -132,6 +132,7 @@ The project is a Vite static site. `vercel.json` sends app routes to the SPA ent
    - `20261210000000_admin_dashboard.sql`
    - `20261211000000_notifications_pwa.sql`
    - `20261212000000_product_addons.sql`
+   - `20261213000000_cart_flavor_choices.sql`
 
    Do not rerun older migrations on a database where they already succeeded. Confirm RLS and Realtime publication settings, create/invite the Owner and Partner Auth users, and provision their `admin_users` roles using the Admin accounts instructions above. Update the example seeded products/prices before opening orders.
 7. Deploy `admin-push-subscriptions` and `order-notifications` to the same Supabase project, set Edge Function secrets as described above, and create the `notifications` insert webhook. Push and SMS must remain unverified/off until a real test order confirms delivery.
@@ -155,13 +156,13 @@ Business hours, delivery fee, free-delivery threshold, availability, timezone, o
 
 ## Database checks
 
-`supabase/tests/security.test.sql` checks RLS and table/function grants. `supabase/tests/order_creation.test.sql` checks server-side totals, private tracking, and that order creation does not return customer PII. `supabase/tests/admin_features.test.sql` checks admin schema, report/storage permissions, and the unset free-delivery default. These tests run with `npx supabase test db`; live verification still requires applying the migrations to a configured Supabase project.
+`supabase/tests/security.test.sql` checks RLS and table/function grants. `supabase/tests/order_creation.test.sql` checks server-side totals, included and paid flavor snapshots, private tracking, and that order creation does not return customer PII. `supabase/tests/admin_features.test.sql` checks admin schema, report/storage permissions, and the unset free-delivery default. These tests run with `npx supabase test db`; live verification still requires applying the migrations to a configured Supabase project.
 
 ## Phase 6 readiness report
 
 **Verified locally**
 
-- `npm test`: 19 tests pass, covering cart totals, delivery scheduling and checkout validation, plus incoming-notification deduplication.
+- `npm test`: 21 tests pass, covering cart/flavor pricing, delivery scheduling and checkout validation, plus incoming-notification deduplication.
 - `npm run build`: TypeScript and the Vite production build succeed.
 - PWA manifest JSON, service-worker syntax, and production PWA assets were checked.
 - Vercel SPA fallback and service-worker no-cache configuration are present.

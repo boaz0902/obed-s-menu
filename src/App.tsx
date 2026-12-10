@@ -79,6 +79,7 @@ import {
   formatDeliveryDate,
   formatOperatingHours,
   formatDeliveryTime,
+  hasMissingIncludedAddon,
   getAvailableDeliveryTimes,
   getManilaDateTime,
   getNextAvailableDeliverySlot,
@@ -86,6 +87,7 @@ import {
   parseFreeDeliveryThreshold,
   removeCartItem,
   getCartItemKey,
+  updateCartFlavorChoices,
   updateCartQuantity,
   validateCheckoutDraft,
   type CartItem,
@@ -108,7 +110,6 @@ function App() {
   const [cart, setCart] = useState<CartLine[]>([]);
   const [mobileMenu, setMobileMenu] = useState(false);
   const [cartDrawerOpen, setCartDrawerOpen] = useState(false);
-  const [addonProduct, setAddonProduct] = useState<Product | null>(null);
   const location = useLocation();
   const closeCartDrawer = useCallback(() => setCartDrawerOpen(false), []);
 
@@ -116,25 +117,30 @@ function App() {
   const threshold = settings.free_delivery_threshold;
   const totals = calculateOrderTotals(cart, threshold, settings.delivery_fee);
 
-  const addToCart = (product: Product) => {
-    if (product.addons?.length) {
-      setAddonProduct(product);
-      return;
-    }
-    addProductToCart(product, []);
-  };
+  const addToCart = (product: Product) => addProductToCart(product, null, []);
 
-  const addProductToCart = (product: Product, addons: ProductAddon[]) => {
-    setCart((current) => updateCartQuantity(current, product, 1, addons));
+  const addProductToCart = (
+    product: Product,
+    includedAddon: ProductAddon | null,
+    extraAddons: ProductAddon[],
+  ) => {
+    setCart((current) => updateCartQuantity(current, product, 1, includedAddon, extraAddons));
     setCartDrawerOpen(true);
-    setAddonProduct(null);
   };
 
   const changeQuantity = (cartItemKey: string, change: number) =>
     setCart((current) => {
       const item = current.find((line) => getCartItemKey(line) === cartItemKey);
-      return item ? updateCartQuantity(current, item.product, change, item.addons) : current;
+      return item
+        ? updateCartQuantity(current, item.product, change, item.includedAddon, item.extraAddons)
+        : current;
     });
+
+  const changeCartFlavorChoices = (
+    cartItemKey: string,
+    includedAddon: ProductAddon | null,
+    extraAddons: ProductAddon[],
+  ) => setCart((current) => updateCartFlavorChoices(current, cartItemKey, includedAddon, extraAddons));
 
   const removeItem = (cartItemKey: string) =>
     setCart((current) => removeCartItem(current, cartItemKey));
@@ -175,14 +181,8 @@ function App() {
             threshold={threshold}
             onChangeQuantity={changeQuantity}
             onRemove={removeItem}
+            onFlavorChoicesChange={changeCartFlavorChoices}
           />
-          {addonProduct && (
-            <AddonPicker
-              product={addonProduct}
-              onClose={() => setAddonProduct(null)}
-              onAdd={(addons) => addProductToCart(addonProduct, addons)}
-            />
-          )}
         </>
       )}
       <Routes>
@@ -213,6 +213,7 @@ function App() {
               threshold={threshold}
               onChangeQuantity={changeQuantity}
               onRemove={removeItem}
+              onFlavorChoicesChange={changeCartFlavorChoices}
             />
           }
         />
@@ -373,6 +374,7 @@ function CartDrawer({
   threshold,
   onChangeQuantity,
   onRemove,
+  onFlavorChoicesChange,
 }: {
   open: boolean;
   onClose: () => void;
@@ -381,6 +383,11 @@ function CartDrawer({
   threshold: number | null;
   onChangeQuantity: (id: string, change: number) => void;
   onRemove: (id: string) => void;
+  onFlavorChoicesChange: (
+    id: string,
+    includedAddon: ProductAddon | null,
+    extraAddons: ProductAddon[],
+  ) => void;
 }) {
   useEffect(() => {
     if (!open) return;
@@ -442,15 +449,25 @@ function CartDrawer({
               <div className="drawer-empty"><ShoppingBag size={34} strokeWidth={1.2} /><h3>A little empty in here.</h3><p>Find something delicious to make it yours.</p><Link className="button button-gold" to="/menu" onClick={onClose}>Browse the menu <ArrowRight size={15} /></Link></div>
             ) : (
               <>
+                {hasMissingIncludedAddon(cart) && <p className="cart-flavor-required" role="status">Choose one included flavor for each item before checkout.</p>}
                 <div className="cart-drawer-items">
                   {cart.map((item) => {
-                    const { product, quantity, addons } = item;
+                    const { product, quantity, extraAddons } = item;
                     const cartItemKey = getCartItemKey(item);
-                    const unitPrice = product.price + addons.reduce((sum, addon) => sum + addon.price, 0);
+                    const unitPrice = product.price + extraAddons.reduce((sum, addon) => sum + addon.price, 0);
                     return (
                       <article className="drawer-line" key={cartItemKey}>
                         <img src={product.image} alt="" />
-                        <div className="drawer-line-info"><span className="product-category">{product.category}</span><b>{product.name}</b>{addons.length > 0 && <small>{addons.map((addon) => addon.name).join(", ")}</small>}<strong>{formatPrice(unitPrice * quantity)}</strong><div className="quantity-control"><button type="button" aria-label={`Remove one ${product.name}`} onClick={() => onChangeQuantity(cartItemKey, -1)}><Minus size={12} /></button><span>{quantity}</span><button type="button" aria-label={`Add one ${product.name}`} onClick={() => onChangeQuantity(cartItemKey, 1)}><Plus size={12} /></button></div></div>
+                        <div className="drawer-line-info">
+                          <span className="product-category">{product.category}</span>
+                          <b>{product.name}</b>
+                          <strong>{formatPrice(unitPrice * quantity)}</strong>
+                          <CartFlavorControls
+                            item={item}
+                            onChange={(included, extras) => onFlavorChoicesChange(cartItemKey, included, extras)}
+                          />
+                          <div className="quantity-control"><button type="button" aria-label={`Remove one ${product.name}`} onClick={() => onChangeQuantity(cartItemKey, -1)}><Minus size={12} /></button><span>{quantity}</span><button type="button" aria-label={`Add one ${product.name}`} onClick={() => onChangeQuantity(cartItemKey, 1)}><Plus size={12} /></button></div>
+                        </div>
                         <button type="button" className="remove-line" aria-label={`Remove ${product.name} from bag`} onClick={() => onRemove(cartItemKey)}><Trash2 size={15} /></button>
                       </article>
                     );
@@ -459,7 +476,9 @@ function CartDrawer({
                 <div className="cart-drawer-bottom">
                   <OrderTotalsSummary totals={totals} threshold={threshold} />
                   <Link className="button button-outline button-full" to="/cart" onClick={onClose}>View your bag</Link>
-                  <Link className="button button-gold button-full" to="/checkout" onClick={onClose}>Continue to checkout <ArrowRight size={15} /></Link>
+                  <Link className="button button-gold button-full" to={hasMissingIncludedAddon(cart) ? "/cart" : "/checkout"} onClick={onClose}>
+                    {hasMissingIncludedAddon(cart) ? "Choose flavors in your bag" : "Continue to checkout"} <ArrowRight size={15} />
+                  </Link>
                   <p>Cash on delivery only · Pay when it arrives</p>
                 </div>
               </>
@@ -468,6 +487,65 @@ function CartDrawer({
         </motion.div>
       )}
     </AnimatePresence>
+  );
+}
+
+function CartFlavorControls({
+  item,
+  onChange,
+}: {
+  item: CartLine;
+  onChange: (includedAddon: ProductAddon | null, extraAddons: ProductAddon[]) => void;
+}) {
+  const options = item.product.addons ?? [];
+  if (options.length === 0) return null;
+
+  const includedId = item.includedAddon?.id ?? "";
+  const extraIds = new Set(item.extraAddons.map((addon) => addon.id));
+  const extraOptions = options.filter((addon) => addon.id !== includedId);
+
+  return (
+    <div className="cart-flavor-controls">
+      <fieldset className="cart-flavor-group">
+        <legend>Choose 1 flavor <span>included</span></legend>
+        {options.map((addon) => (
+          <label key={`included-${addon.id}`}>
+            <input
+              type="radio"
+              name={`included-flavor-${getCartItemKey(item)}`}
+              checked={includedId === addon.id}
+              onChange={() => onChange(
+                addon,
+                item.extraAddons.filter((extra) => extra.id !== addon.id),
+              )}
+            />
+            <span>{addon.name}</span>
+          </label>
+        ))}
+        {!item.includedAddon && <small className="cart-flavor-prompt">Choose one flavor to continue.</small>}
+      </fieldset>
+      {extraOptions.length > 0 && (
+        <fieldset className="cart-flavor-group cart-extra-flavors">
+          <legend>Add extra flavors</legend>
+          {extraOptions.map((addon) => (
+            <label key={`extra-${addon.id}`}>
+              <input
+                type="checkbox"
+                checked={extraIds.has(addon.id)}
+                onChange={(event) => onChange(
+                  item.includedAddon,
+                  event.target.checked
+                    ? [...item.extraAddons, addon]
+                    : item.extraAddons.filter((extra) => extra.id !== addon.id),
+                )}
+              />
+              <span>{addon.name}</span>
+              <b>+{formatPrice(addon.price)}</b>
+            </label>
+          ))}
+        </fieldset>
+      )}
+    </div>
   );
 }
 
@@ -713,62 +791,6 @@ function ProductCard({
   );
 }
 
-function AddonPicker({
-  product,
-  onClose,
-  onAdd,
-}: {
-  product: Product;
-  onClose: () => void;
-  onAdd: (addons: ProductAddon[]) => void;
-}) {
-  const [selectedIds, setSelectedIds] = useState<string[]>([]);
-  const addons = product.addons ?? [];
-  const selectedAddons = addons.filter((addon) => selectedIds.includes(addon.id));
-  const total = product.price + selectedAddons.reduce((sum, addon) => sum + addon.price, 0);
-
-  useEffect(() => {
-    const closeOnEscape = (event: KeyboardEvent) => {
-      if (event.key === "Escape") onClose();
-    };
-    window.addEventListener("keydown", closeOnEscape);
-    return () => window.removeEventListener("keydown", closeOnEscape);
-  }, [onClose]);
-
-  return (
-    <div className="addon-picker-backdrop" onMouseDown={(event) => {
-      if (event.target === event.currentTarget) onClose();
-    }}>
-      <section className="addon-picker" role="dialog" aria-modal="true" aria-labelledby="addon-picker-title">
-        <button type="button" className="drawer-close addon-picker-close" aria-label="Close add-on options" onClick={onClose}><X size={18} /></button>
-        <span className="eyebrow"><span className="eyebrow-line" /> MAKE IT YOURS</span>
-        <h2 id="addon-picker-title">{product.name}</h2>
-        <p>Choose any add-ons you&apos;d like.</p>
-        <div className="addon-picker-options">
-          {addons.map((addon) => (
-            <label key={addon.id}>
-              <input
-                type="checkbox"
-                checked={selectedIds.includes(addon.id)}
-                onChange={(event) => setSelectedIds((current) =>
-                  event.target.checked
-                    ? [...current, addon.id]
-                    : current.filter((id) => id !== addon.id)
-                )}
-              />
-              <span>{addon.name}</span>
-              <b>+{formatPrice(addon.price)}</b>
-            </label>
-          ))}
-        </div>
-        <button type="button" className="button button-gold button-full" onClick={() => onAdd(selectedAddons)}>
-          Add to bag · {formatPrice(total)} <ShoppingBag size={15} />
-        </button>
-      </section>
-    </div>
-  );
-}
-
 function MenuPage({
   addToCart,
   products,
@@ -815,12 +837,18 @@ function CartPage({
   threshold,
   onChangeQuantity,
   onRemove,
+  onFlavorChoicesChange,
 }: {
   cart: CartLine[];
   totals: OrderTotals;
   threshold: number | null;
   onChangeQuantity: (id: string, change: number) => void;
   onRemove: (id: string) => void;
+  onFlavorChoicesChange: (
+    id: string,
+    includedAddon: ProductAddon | null,
+    extraAddons: ProductAddon[],
+  ) => void;
 }) {
   return (
     <main className="page-main cart-page">
@@ -835,13 +863,21 @@ function CartPage({
         <div className="cart-layout">
           <div className="cart-lines">
             {cart.map((item) => {
-              const { product, quantity, addons } = item;
+              const { product, quantity, extraAddons } = item;
               const cartItemKey = getCartItemKey(item);
-              const unitPrice = product.price + addons.reduce((sum, addon) => sum + addon.price, 0);
+              const unitPrice = product.price + extraAddons.reduce((sum, addon) => sum + addon.price, 0);
               return (
                 <article className="cart-line" key={cartItemKey}>
                   <img src={product.image} alt="" />
-                  <div className="cart-line-copy"><span className="product-category">{product.category}</span><h3>{product.name}</h3>{addons.length > 0 && <small className="cart-line-addons">Add-ons: {addons.map((addon) => addon.name).join(", ")}</small>}<strong>{formatPrice(unitPrice * quantity)}</strong></div>
+                  <div className="cart-line-copy">
+                    <span className="product-category">{product.category}</span>
+                    <h3>{product.name}</h3>
+                    <CartFlavorControls
+                      item={item}
+                      onChange={(included, extras) => onFlavorChoicesChange(cartItemKey, included, extras)}
+                    />
+                    <strong>{formatPrice(unitPrice * quantity)}</strong>
+                  </div>
                   <div className="quantity-control">
                     <button type="button" aria-label={`Remove one ${product.name}`} onClick={() => onChangeQuantity(cartItemKey, -1)}><Minus size={13} /></button>
                     <span>{quantity}</span>
@@ -851,9 +887,12 @@ function CartPage({
                 </article>
               );
             })}
+            {hasMissingIncludedAddon(cart) && <p className="cart-flavor-required" role="alert">Choose one included flavor for each item before checkout.</p>}
             <p className="delivery-note"><span>✳</span> {threshold === null ? `A flat ${formatPrice(totals.deliveryFee)} delivery fee applies.` : totals.qualifiesForFreeDelivery ? "Your order qualifies for free delivery." : `Add ${formatPrice(totals.amountUntilFreeDelivery ?? 0)} more for free delivery.`}</p>
           </div>
-          <aside className="order-summary"><span className="eyebrow">A quick little recap</span><h2>Your order</h2><OrderTotalsSummary totals={totals} threshold={threshold} /><Link className="button button-gold button-full" to="/checkout">On to checkout <ArrowRight size={16} /></Link><p>Cash on delivery only · Pay when it arrives</p></aside>
+          <aside className="order-summary"><span className="eyebrow">A quick little recap</span><h2>Your order</h2><OrderTotalsSummary totals={totals} threshold={threshold} /><Link className={`button button-gold button-full${hasMissingIncludedAddon(cart) ? " button-disabled" : ""}`} to="/checkout" aria-disabled={hasMissingIncludedAddon(cart)} onClick={(event) => {
+            if (hasMissingIncludedAddon(cart)) event.preventDefault();
+          }}>On to checkout <ArrowRight size={16} /></Link><p>Cash on delivery only · Pay when it arrives</p></aside>
         </div>
       )}
       <Footer />
@@ -946,6 +985,9 @@ function CheckoutPage({
       submittedAt,
       ordering,
     );
+    if (hasMissingIncludedAddon(cart)) {
+      validationErrors.cart = "Choose one included flavor for each menu item in your bag.";
+    }
     setErrors(validationErrors);
     setSubmitError("");
     if (Object.keys(validationErrors).length > 0) return;
@@ -1002,11 +1044,15 @@ function CheckoutPage({
           <span className="eyebrow">A quick little recap</span>
           <h2>Your order</h2>
           {cart.map((item) => {
-            const { product, quantity, addons } = item;
-            const unitPrice = product.price + addons.reduce((sum, addon) => sum + addon.price, 0);
+            const { product, quantity, includedAddon, extraAddons } = item;
+            const unitPrice = product.price + extraAddons.reduce((sum, addon) => sum + addon.price, 0);
+            const flavors = [
+              ...(includedAddon ? [`${includedAddon.name} (included)`] : []),
+              ...extraAddons.map((addon) => `${addon.name} (+${formatPrice(addon.price)})`),
+            ];
             return (
               <div className="checkout-item" key={getCartItemKey(item)}>
-                <span>{quantity} × {product.name}{addons.length > 0 && <small>{addons.map((addon) => addon.name).join(", ")}</small>}</span>
+                <span>{quantity} × {product.name}{flavors.length > 0 && <small>{flavors.join(", ")}</small>}</span>
                 <b>{formatPrice(unitPrice * quantity)}</b>
               </div>
             );
@@ -1190,7 +1236,7 @@ function OrderDetails({
   return (
     <section className="order-details" aria-label="Order summary">
       <div className="order-details-heading"><div><span className="eyebrow">A quick little recap</span><h2>Your order</h2></div><span className="order-status"><i /> {formatOrderStatus(order.status)}</span></div>
-      <div className="order-detail-items">{order.items.map((item, index) => <div className="order-detail-item" key={`${item.productId}-${index}`}><img src={item.image} alt="" /><span>{item.quantity} × {item.name}{item.addons.length > 0 && <small>{item.addons.map((addon) => addon.name).join(", ")}</small>}</span><b>{formatPrice(item.unitPrice * item.quantity)}</b></div>)}</div>
+      <div className="order-detail-items">{order.items.map((item, index) => <div className="order-detail-item" key={`${item.productId}-${index}`}><img src={item.image} alt="" /><span>{item.quantity} × {item.name}{item.addons.length > 0 && <small>{formatOrderAddonDetails(item.addons)}</small>}</span><b>{formatPrice(item.unitPrice * item.quantity)}</b></div>)}</div>
       <div className="order-detail-delivery"><div><span>Delivery date</span><b>{formatDeliveryDate(order.deliveryDate)}</b></div><div><span>Delivery window · {order.timezone}</span><b>{formatDeliveryTime(order.deliveryTime, order.slotIntervalMinutes)}</b></div><div><span>Payment</span><b>Cash on delivery</b></div></div>
       <div className="summary-row"><span>Subtotal</span><b>{formatPrice(order.subtotal)}</b></div>
       {order.discount > 0 && <div className="summary-row"><span>Discount</span><b>−{formatPrice(order.discount)}</b></div>}
@@ -1241,6 +1287,14 @@ function formatAdminTimestamp(value: string): string {
     timeStyle: "short",
     timeZone: "Asia/Manila",
   }).format(new Date(value));
+}
+
+function formatOrderAddonDetails(addons: { name: string; price: number; included?: boolean }[]): string {
+  return addons.map((addon) =>
+    addon.included
+      ? `${addon.name} (included)`
+      : `${addon.name} (+${formatPrice(addon.price)})`
+  ).join(", ");
 }
 
 function AdminRoute() {
@@ -1865,7 +1919,7 @@ function AdminOrders() {
               <div className="admin-order-meta"><span><CalendarDays size={13} /> {formatDeliveryDate(order.delivery_date)} · {formatDeliveryTime(order.delivery_time, order.slot_interval_minutes)}</span><b>{formatPrice(order.total)} · {order.payment_method}</b></div>
               <div className="admin-order-info-grid">
                 <div><span>Delivery address</span><b>{order.delivery_address}</b><small>{order.purok_landmark}</small></div>
-                <div><span>Order items</span>{order.items.map((item) => <small key={item.id}>{item.quantity} × {item.product_name}{item.addons.length > 0 ? ` (${item.addons.map((addon) => addon.name).join(", ")})` : ""} · {formatPrice(item.line_total)}</small>)}</div>
+                <div><span>Order items</span>{order.items.map((item) => <small key={item.id}>{item.quantity} × {item.product_name}{item.addons.length > 0 ? ` (${formatOrderAddonDetails(item.addons)})` : ""} · {formatPrice(item.line_total)}</small>)}</div>
                 <div><span>Payment summary</span><small>Subtotal · {formatPrice(order.subtotal)}</small><small>Delivery · {order.delivery_fee === 0 ? "Free" : formatPrice(order.delivery_fee)}</small>{order.discount > 0 && <small>Discount · −{formatPrice(order.discount)}</small>}<b>Total · {formatPrice(order.total)}</b></div>
                 <div><span>Customer note</span><small>{order.order_notes || "No special instructions."}</small></div>
               </div>
@@ -2048,11 +2102,11 @@ function AdminProducts({
     if (!addonDraft || saving) return;
     const price = Number(addonDraft.price);
     if (!Number.isSafeInteger(price) || price < 0) {
-      setError("Enter a whole-number add-on price of zero or more.");
+      setError("Enter a whole-number extra flavor price of zero or more.");
       return;
     }
     if (!addonDraft.name.trim()) {
-      setError("Enter a name for the add-on.");
+      setError("Enter a name for the flavor.");
       return;
     }
     setSaving(true);
@@ -2076,7 +2130,7 @@ function AdminProducts({
       }
       setAddonDraft(null);
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "Could not save add-on.");
+      setError(cause instanceof Error ? cause.message : "Could not save flavor.");
     } finally {
       setSaving(false);
     }
@@ -2088,7 +2142,7 @@ function AdminProducts({
       await saveAdminAddonOption({ ...addon, is_active: !addon.is_active });
       await Promise.all([loadProducts(), onCatalogChange()]);
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "Could not update add-on availability.");
+      setError(cause instanceof Error ? cause.message : "Could not update flavor availability.");
     }
   }
 
@@ -2129,21 +2183,22 @@ function AdminProducts({
             <label className="admin-form-wide image-file-label"><ImagePlus size={16} /> Upload image (JPG, PNG, WebP · max 5 MB)<input type="file" accept="image/jpeg,image/png,image/webp" onChange={(event) => setImageFile(event.target.files?.[0] ?? null)} /></label>
           </div>
           <fieldset className="admin-addon-assignment">
-            <legend>Add-ons for this product</legend>
-            <button type="button" className="admin-action-button accept addon-create-button" onClick={() => setAddonDraft({ name: "", price: "", is_active: true })}><Plus size={13} /> Create add-on</button>
+            <legend>Flavor choices for this product</legend>
+            <p className="admin-addon-help">Customers choose one included flavor in their bag. The price below applies to each additional flavor.</p>
+            <button type="button" className="admin-action-button accept addon-create-button" onClick={() => setAddonDraft({ name: "", price: "", is_active: true })}><Plus size={13} /> Add flavor</button>
             {addonDraft && (
               <div className="admin-addon-form">
-                <label>Add-on name<input required maxLength={80} value={addonDraft.name} onChange={(event) => setAddonDraft({ ...addonDraft, name: event.target.value })} /></label>
-                <label>Price (₱)<input type="number" min="0" step="1" required value={addonDraft.price} onChange={(event) => setAddonDraft({ ...addonDraft, price: event.target.value })} /></label>
+                <label>Flavor name<input required maxLength={80} value={addonDraft.name} onChange={(event) => setAddonDraft({ ...addonDraft, name: event.target.value })} /></label>
+                <label>Extra flavor price (₱)<input type="number" min="0" step="1" required value={addonDraft.price} onChange={(event) => setAddonDraft({ ...addonDraft, price: event.target.value })} /></label>
                 {addonDraft.id && <label className="admin-addon-active"><input type="checkbox" checked={addonDraft.is_active} onChange={(event) => setAddonDraft({ ...addonDraft, is_active: event.target.checked })} /> Available</label>}
-                <div className="admin-addon-actions"><button className="admin-action-button accept" type="button" disabled={saving} onClick={() => void saveAddon()}>{saving ? "Saving…" : "Save add-on"}</button><button type="button" className="admin-action-button" onClick={() => setAddonDraft(null)}>Cancel</button></div>
+                <div className="admin-addon-actions"><button className="admin-action-button accept" type="button" disabled={saving} onClick={() => void saveAddon()}>{saving ? "Saving…" : "Save flavor"}</button><button type="button" className="admin-action-button" onClick={() => setAddonDraft(null)}>Cancel</button></div>
               </div>
             )}
             {addonOptions.filter((addon) => addon.is_active || draft.addon_ids.includes(addon.id)).length === 0
-              ? <p className="admin-list-note">No add-ons yet. Create one for this product.</p>
+              ? <p className="admin-list-note">No flavors yet. Create the choices customers can pick for this product.</p>
               : addonOptions.filter((addon) => addon.is_active || draft.addon_ids.includes(addon.id)).map((addon) => (
                 <div className="admin-addon-assignment-row" key={addon.id}>
-                  <label><input type="checkbox" checked={draft.addon_ids.includes(addon.id)} disabled={!addon.is_active && !draft.addon_ids.includes(addon.id)} onChange={(event) => toggleProductAddon(addon.id, event.target.checked)} /><span>{addon.name}{!addon.is_active && " (archived)"}</span><b>+{formatPrice(addon.price)}</b></label>
+                  <label><input type="checkbox" checked={draft.addon_ids.includes(addon.id)} disabled={!addon.is_active && !draft.addon_ids.includes(addon.id)} onChange={(event) => toggleProductAddon(addon.id, event.target.checked)} /><span>{addon.name}{!addon.is_active && " (archived)"}</span><b>{formatPrice(addon.price)} extra</b></label>
                   <button type="button" className="admin-addon-edit" onClick={() => editAddon(addon)} aria-label={`Edit ${addon.name}`}><Pencil size={12} /></button>
                   <button type="button" className="admin-addon-edit" onClick={() => void saveAddonOptionStatus(addon)}>{addon.is_active ? "Archive" : "Restore"}</button>
                 </div>

@@ -1,6 +1,11 @@
 import type { Product, ProductAddon } from "./data";
 
-export type CartItem = { product: Product; quantity: number; addons: ProductAddon[] };
+export type CartItem = {
+  product: Product;
+  quantity: number;
+  includedAddon: ProductAddon | null;
+  extraAddons: ProductAddon[];
+};
 
 export type OrderingConfig = {
   timezone: string;
@@ -54,7 +59,7 @@ export function calculateOrderTotals(
   const subtotal = cart.reduce(
     (total, item) =>
       total +
-      (item.product.price + item.addons.reduce((sum, addon) => sum + addon.price, 0)) *
+      (item.product.price + item.extraAddons.reduce((sum, addon) => sum + addon.price, 0)) *
         item.quantity,
     0,
   );
@@ -89,12 +94,14 @@ export function updateCartQuantity(
   cart: CartItem[],
   product: Product,
   change: number,
-  addons: ProductAddon[] = [],
+  includedAddon: ProductAddon | null = null,
+  extraAddons: ProductAddon[] = [],
 ): CartItem[] {
-  const key = getCartItemKey({ product, quantity: 1, addons });
+  const cleanedExtras = extraAddons.filter((addon) => addon.id !== includedAddon?.id);
+  const key = getCartItemKey({ product, quantity: 1, includedAddon, extraAddons: cleanedExtras });
   const existing = cart.find((item) => getCartItemKey(item) === key);
   if (!existing) {
-    return change > 0 ? [...cart, { product, quantity: change, addons }] : cart;
+    return change > 0 ? [...cart, { product, quantity: change, includedAddon, extraAddons: cleanedExtras }] : cart;
   }
 
   return cart
@@ -107,7 +114,40 @@ export function updateCartQuantity(
 }
 
 export function getCartItemKey(item: CartItem): string {
-  return `${item.product.id}:${item.addons.map((addon) => addon.id).sort().join(",")}`;
+  const included = item.includedAddon?.id ?? "";
+  const extras = item.extraAddons.map((addon) => addon.id).sort().join(",");
+  return `${item.product.id}:${included}:${extras}`;
+}
+
+export function updateCartFlavorChoices(
+  cart: CartItem[],
+  cartItemKey: string,
+  includedAddon: ProductAddon | null,
+  extraAddons: ProductAddon[],
+): CartItem[] {
+  const item = cart.find((line) => getCartItemKey(line) === cartItemKey);
+  if (!item) return cart;
+
+  const cleanedExtras = extraAddons.filter((addon) => addon.id !== includedAddon?.id);
+  const updated = { ...item, includedAddon, extraAddons: cleanedExtras };
+  const updatedKey = getCartItemKey(updated);
+  return cart.reduce<CartItem[]>((next, line) => {
+    if (line === item) {
+      const duplicate = cart.find((other) => other !== item && getCartItemKey(other) === updatedKey);
+      if (duplicate) {
+        next.push({ ...duplicate, quantity: duplicate.quantity + item.quantity });
+      } else {
+        next.push(updated);
+      }
+    } else if (getCartItemKey(line) !== updatedKey) {
+      next.push(line);
+    }
+    return next;
+  }, []);
+}
+
+export function hasMissingIncludedAddon(cart: CartItem[]): boolean {
+  return cart.some((item) => (item.product.addons?.length ?? 0) > 0 && item.includedAddon === null);
 }
 
 export function removeCartItem(cart: CartItem[], cartItemKey: string): CartItem[] {

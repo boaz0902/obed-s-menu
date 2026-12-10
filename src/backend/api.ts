@@ -30,7 +30,7 @@ export type OrderItemSummary = {
   image: string;
   unitPrice: number;
   quantity: number;
-  addons: { name: string; price: number }[];
+  addons: { name: string; price: number; included: boolean }[];
 };
 
 export type OrderSummary = {
@@ -372,10 +372,11 @@ export async function submitOrder(
       address: draft.address.trim(),
       purok_landmark: draft.purokLandmark.trim(),
     },
-    p_items: cart.map(({ product, quantity, addons }) => ({
+    p_items: cart.map(({ product, quantity, includedAddon, extraAddons }) => ({
       product_id: product.id,
       quantity,
-      addon_ids: addons.map((addon) => addon.id).sort(),
+      included_addon_id: includedAddon?.id ?? null,
+      extra_addon_ids: extraAddons.map((addon) => addon.id).sort(),
     })),
     p_delivery_date: draft.deliveryDate,
     p_delivery_time: draft.deliveryTime,
@@ -544,6 +545,7 @@ function parseOrderSummary(value: unknown, includeToken: boolean): OrderSummary 
       return {
         name: readString(addon, "name"),
         price: readNumber(addon, "price"),
+        included: addon.included === true,
       };
     });
     return {

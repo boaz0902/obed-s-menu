@@ -119,7 +119,13 @@ export type OrderItemRow = {
   unit_price: number;
   quantity: number;
   line_total: number;
-  addons: { id: string; name: string; price: number }[];
+  addons: {
+    id: string;
+    name: string;
+    price: number;
+    included?: boolean;
+    extra_price?: number;
+  }[];
   created_at: string;
 };
 

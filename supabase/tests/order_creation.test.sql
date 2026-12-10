@@ -1,6 +1,6 @@
 begin;
 set local search_path = public, extensions;
-select plan(10);
+select plan(14);
 
 create temporary table created_order_test (scenario text, result jsonb);
 
@@ -78,44 +78,68 @@ select is(
 );
 
 insert into public.addon_options (name, price)
-values ('Extra test cheese', 20);
+values ('Included test cheese', 20), ('Extra test BBQ', 10);
 insert into public.product_addons (product_id, addon_id)
 select p.id, a.id
 from public.products p
 cross join public.addon_options a
-where p.slug = 'golden-fries' and a.name = 'Extra test cheese';
+where p.slug = 'golden-fries' and a.name in ('Included test cheese', 'Extra test BBQ');
 
 insert into created_order_test (scenario, result)
-select 'with_addon', public.create_order(
+select 'with_flavors', public.create_order(
   '{"full_name":"Test Customer","mobile":"09171234567","address":"12 Main Street","purok_landmark":"Purok 1"}'::jsonb,
   (
     select jsonb_build_array(jsonb_build_object(
       'product_id', p.id,
       'quantity', 2,
-      'addon_ids', jsonb_build_array(a.id)
+      'included_addon_id', included.id,
+      'extra_addon_ids', jsonb_build_array(extra.id)
     ))
     from public.products p
-    cross join public.addon_options a
-    where p.slug = 'golden-fries' and a.name = 'Extra test cheese'
+    cross join public.addon_options included
+    cross join public.addon_options extra
+    where p.slug = 'golden-fries'
+      and included.name = 'Included test cheese'
+      and extra.name = 'Extra test BBQ'
   ),
   (now() at time zone 'Asia/Manila')::date + 1,
   (select opening_time from public.business_settings where id = true),
   ''
 );
 select is(
-  (select (result ->> 'subtotal')::numeric from created_order_test where scenario = 'with_addon'),
-  218::numeric,
-  'server adds selected add-on prices to each product unit'
+  (select (result ->> 'subtotal')::numeric from created_order_test where scenario = 'with_flavors'),
+  198::numeric,
+  'server charges only extra flavors for each product unit'
 );
 select is(
-  (select (result -> 'items' -> 0 ->> 'unit_price')::numeric from created_order_test where scenario = 'with_addon'),
-  109::numeric,
-  'order item stores its base price plus selected add-ons'
+  (select (result -> 'items' -> 0 ->> 'unit_price')::numeric from created_order_test where scenario = 'with_flavors'),
+  99::numeric,
+  'order item stores its base price plus paid extra flavors'
 );
 select is(
-  (select result -> 'items' -> 0 -> 'addons' -> 0 ->> 'name' from created_order_test where scenario = 'with_addon'),
-  'Extra test cheese',
-  'order summary preserves the selected add-on snapshot'
+  (select result -> 'items' -> 0 -> 'addons' -> 0 ->> 'name' from created_order_test where scenario = 'with_flavors'),
+  'Included test cheese',
+  'order summary preserves the included flavor snapshot'
+);
+select is(
+  (select result -> 'items' -> 0 -> 'addons' -> 0 ->> 'price' from created_order_test where scenario = 'with_flavors'),
+  '0',
+  'included flavor has no additional charge'
+);
+select is(
+  (select result -> 'items' -> 0 -> 'addons' -> 0 ->> 'included' from created_order_test where scenario = 'with_flavors'),
+  'true',
+  'order summary marks the included flavor'
+);
+select is(
+  (select result -> 'items' -> 0 -> 'addons' -> 1 ->> 'name' from created_order_test where scenario = 'with_flavors'),
+  'Extra test BBQ',
+  'order summary preserves the paid extra flavor snapshot'
+);
+select is(
+  (select result -> 'items' -> 0 -> 'addons' -> 1 ->> 'included' from created_order_test where scenario = 'with_flavors'),
+  'false',
+  'order summary marks the paid extra flavor'
 );
 
 select * from finish();

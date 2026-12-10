@@ -5,11 +5,14 @@ import {
   getAvailableDeliveryTimes,
   getManilaDateTime,
   getNextAvailableDeliverySlot,
+  getCartItemKey,
+  hasMissingIncludedAddon,
   isValidDeliverySlot,
   orderingConfig,
   parseFreeDeliveryThreshold,
   removeCartItem,
   updateCartQuantity,
+  updateCartFlavorChoices,
   validateCheckoutDraft,
   type CheckoutDraft,
   type OrderingConfig,
@@ -18,10 +21,16 @@ import {
 const duringBusinessHours = new Date("2026-12-10T07:18:00.000Z");
 const beforeOpening = new Date("2026-12-10T05:30:00.000Z");
 const afterClosing = new Date("2026-12-10T11:05:00.000Z");
+const cartLine = (product = products[0], quantity = 1) => ({
+  product,
+  quantity,
+  includedAddon: null,
+  extraAddons: [],
+});
 
 describe("cart calculations", () => {
   it("adds a ₱15 delivery fee by default", () => {
-    const totals = calculateOrderTotals([{ product: products[0], quantity: 1, addons: [] }]);
+    const totals = calculateOrderTotals([cartLine()]);
     expect(totals).toEqual({
       subtotal: 89,
       deliveryFee: 15,
@@ -32,7 +41,7 @@ describe("cart calculations", () => {
   });
 
   it("waives delivery at the configured threshold and calculates the remaining amount", () => {
-    const cart = [{ product: products[0], quantity: 2, addons: [] }];
+    const cart = [cartLine(products[0], 2)];
     expect(calculateOrderTotals(cart, 200).amountUntilFreeDelivery).toBe(22);
     expect(calculateOrderTotals(cart, 178)).toMatchObject({
       subtotal: 178,
@@ -44,8 +53,8 @@ describe("cart calculations", () => {
 
   it("calculates totals across multiple product lines", () => {
     const totals = calculateOrderTotals([
-      { product: products[0], quantity: 2, addons: [] },
-      { product: products[1], quantity: 1, addons: [] },
+      cartLine(products[0], 2),
+      cartLine(products[1]),
     ]);
     expect(totals).toMatchObject({
       subtotal: 253,
@@ -56,7 +65,7 @@ describe("cart calculations", () => {
   });
 
   it("uses the current configured delivery fee when no free-delivery threshold is set", () => {
-    expect(calculateOrderTotals([{ product: products[0], quantity: 1, addons: [] }], null, 25)).toMatchObject({
+    expect(calculateOrderTotals([cartLine()], null, 25)).toMatchObject({
       subtotal: 89,
       deliveryFee: 25,
       total: 114,
@@ -73,14 +82,14 @@ describe("cart calculations", () => {
   });
 
   it("removes a line when its quantity reaches zero", () => {
-    const cart = [{ product: products[0], quantity: 1, addons: [] }];
+    const cart = [cartLine()];
     expect(updateCartQuantity(cart, products[0], -1)).toEqual([]);
   });
 
   it("increments quantities and supports removing a whole line", () => {
-    const cart = [{ product: products[0], quantity: 1, addons: [] }];
+    const cart = [cartLine()];
     expect(updateCartQuantity(cart, products[0], 1)[0].quantity).toBe(2);
-    expect(removeCartItem(cart, `${products[0].id}:`)).toEqual([]);
+    expect(removeCartItem(cart, getCartItemKey(cart[0]))).toEqual([]);
   });
 
   it("parses an optional free-delivery threshold without accepting invalid values", () => {
@@ -90,20 +99,40 @@ describe("cart calculations", () => {
     expect(parseFreeDeliveryThreshold("not a number")).toBeNull();
   });
 
-  it("prices selected add-ons and keeps different add-on choices on separate cart lines", () => {
+  it("includes one chosen flavor and charges extra flavors per unit", () => {
     const cheese = { id: "cheese", name: "Cheese", price: 20 };
     const chili = { id: "chili", name: "Extra chili", price: 10 };
-    const withCheese = updateCartQuantity([], products[0], 1, [cheese]);
-    const both = updateCartQuantity(withCheese, products[0], 1, [cheese, chili]);
+    const withCheese = updateCartQuantity([], products[0], 1, cheese, []);
+    const withExtra = updateCartFlavorChoices(withCheese, getCartItemKey(withCheese[0]), cheese, [chili]);
+    const differentFlavor = updateCartQuantity(withExtra, products[0], 1, chili, []);
 
-    expect(both).toHaveLength(2);
-    expect(calculateOrderTotals(both)).toMatchObject({
-      subtotal: 228,
+    expect(withExtra).toHaveLength(1);
+    expect(calculateOrderTotals(withExtra)).toMatchObject({
+      subtotal: 99,
       deliveryFee: 15,
-      total: 243,
+      total: 114,
     });
-    expect(updateCartQuantity(both, products[0], 1, [cheese])).toHaveLength(2);
-    expect(removeCartItem(both, "golden-fries:cheese")).toHaveLength(1);
+    expect(differentFlavor).toHaveLength(2);
+    expect(updateCartQuantity(withExtra, products[0], 1, cheese, [chili])[0].quantity).toBe(2);
+  });
+
+  it("requires a flavor for products with choices and merges identical flavor configurations", () => {
+    const flavoredProduct = { ...products[0], addons: [{ id: "salt", name: "Salt", price: 0 }] };
+    const missingChoice = [cartLine(flavoredProduct)];
+    expect(hasMissingIncludedAddon(missingChoice)).toBe(true);
+
+    const salt = flavoredProduct.addons[0];
+    const selected = updateCartFlavorChoices(
+      missingChoice,
+      getCartItemKey(missingChoice[0]),
+      salt,
+      [],
+    );
+    expect(hasMissingIncludedAddon(selected)).toBe(false);
+    expect(updateCartQuantity(selected, flavoredProduct, 1, salt, [salt])[0]).toMatchObject({
+      quantity: 2,
+      extraAddons: [],
+    });
   });
 });
 
