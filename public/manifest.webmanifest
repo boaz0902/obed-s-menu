@@ -1,0 +1,24 @@
+{
+  "name": "Obed's Menu",
+  "short_name": "Obed's Menu",
+  "description": "Order a little something special from Obed's Menu in Panabo City.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#11110f",
+  "theme_color": "#11110f",
+  "icons": [
+    {
+      "src": "/icons/obed-menu-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/icons/obed-menu-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}

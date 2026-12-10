@@ -1,0 +1,525 @@
+import {
+  FunctionsFetchError,
+  FunctionsHttpError,
+  FunctionsRelayError,
+  type User,
+} from "@supabase/supabase-js";
+import type { Category, Product } from "../data";
+import type { CartItem, CheckoutDraft } from "../ordering";
+import type {
+  BusinessSettingsRow,
+  CategoryRow,
+  Json,
+  OrderItemRow,
+  OrderRow,
+  OrderStatus,
+  PromotionRow,
+  ProductRow,
+} from "./database.types";
+import { getSupabaseClient } from "./supabase";
+
+export type Catalog = {
+  categories: Category[];
+  products: Product[];
+};
+
+export type OrderItemSummary = {
+  productId: string;
+  name: string;
+  image: string;
+  unitPrice: number;
+  quantity: number;
+};
+
+export type OrderSummary = {
+  reference: string;
+  status: OrderStatus;
+  deliveryDate: string;
+  deliveryTime: string;
+  slotIntervalMinutes: number;
+  timezone: string;
+  subtotal: number;
+  deliveryFee: number;
+  discount: number;
+  total: number;
+  paymentMethod: "Cash on Delivery";
+  items: OrderItemSummary[];
+};
+
+export type CreatedOrder = OrderSummary & { trackingToken: string };
+export type AdminProduct = ProductRow;
+export type ProductInput = Pick<
+  ProductRow,
+  "category_id" | "name" | "description" | "price" | "image_url" | "badge" | "is_active" | "is_available"
+> & { id?: string; slug?: string };
+export type PromotionInput = Pick<
+  PromotionRow,
+  "title" | "description" | "offer_label" | "image_url" | "call_to_action" | "sort_order" | "is_active"
+> & { id?: string };
+export type SalesPoint = { date: string; sales: number };
+export type MonthlySalesPoint = { month: string; sales: number };
+export type AdminDashboardSummary = {
+  today_total_orders: number;
+  today_sales: number;
+  pending_orders: number;
+  preparing_orders: number;
+  completed_orders: number;
+  scheduled_advance_orders: number;
+  daily_sales: SalesPoint[];
+  monthly_sales: MonthlySalesPoint[];
+  current_month_sales: number;
+};
+
+export type AdminOrder = OrderRow & { items: OrderItemRow[] };
+export type AdminNotification = {
+  id: string;
+  order_id: string | null;
+  admin_user_id: string | null;
+  event_type: "incoming_order" | "order_status_changed";
+  message: string;
+  payload: Json;
+  read_at: string | null;
+  created_at: string;
+};
+export type NotificationAdminSettings = {
+  push_enabled: boolean;
+  sms_enabled: boolean;
+  sms_recipient: string | null;
+  push_configured: boolean;
+  sms_configured: boolean;
+  devices: { role: "owner" | "partner"; count: number }[];
+};
+
+export const orderStatuses: OrderStatus[] = [
+  "pending",
+  "accepted",
+  "preparing",
+  "ready_for_delivery",
+  "out_for_delivery",
+  "completed",
+  "rejected",
+  "cancelled",
+];
+
+export async function fetchCatalog(): Promise<Catalog> {
+  const client = getSupabaseClient();
+  const [categoryResult, productResult] = await Promise.all([
+    client
+      .from("categories")
+      .select("id, name, slug, note, image_url, sort_order")
+      .eq("is_active", true)
+      .order("sort_order"),
+    client
+      .from("products")
+      .select("id, category_id, name, description, price, image_url, badge, sort_order, is_available")
+      .eq("is_active", true)
+      .order("sort_order"),
+  ]);
+  if (categoryResult.error) throw new Error(categoryResult.error.message);
+  if (productResult.error) throw new Error(productResult.error.message);
+
+  const categoryRows = categoryResult.data as Pick<
+    CategoryRow,
+    "id" | "name" | "slug" | "note" | "image_url" | "sort_order"
+  >[];
+  const categoryById = new Map(categoryRows.map((category) => [category.id, category]));
+  const categories: Category[] = categoryRows.map((category, index) => ({
+    id: category.id,
+    name: category.name,
+    slug: category.slug,
+    note: category.note,
+    number: String(index + 1).padStart(2, "0"),
+    image: category.image_url,
+  }));
+  const products: Product[] = (productResult.data as Pick<
+    ProductRow,
+    "id" | "category_id" | "name" | "description" | "price" | "image_url" | "badge" | "is_available"
+  >[]).flatMap((product) => {
+    const category = categoryById.get(product.category_id);
+    if (!category) return [];
+    return [{
+      id: product.id,
+      name: product.name,
+      category: category.name,
+      description: product.description,
+      price: product.price,
+      image: product.image_url,
+      isAvailable: product.is_available,
+      ...(product.badge ? { badge: product.badge } : {}),
+    }];
+  });
+  return { categories, products };
+}
+
+export async function fetchCurrentPromotions(): Promise<PromotionRow[]> {
+  const { data, error } = await getSupabaseClient()
+    .from("promotions")
+    .select("*")
+    .eq("is_active", true)
+    .order("sort_order")
+    .order("created_at", { ascending: false });
+  if (error) throw new Error(error.message);
+  return data;
+}
+
+export async function fetchAdminProducts(): Promise<AdminProduct[]> {
+  const { data, error } = await getSupabaseClient()
+    .from("products")
+    .select("*")
+    .order("is_active", { ascending: false })
+    .order("sort_order")
+    .order("name");
+  if (error) throw new Error(error.message);
+  return data;
+}
+
+export async function saveAdminProduct(input: ProductInput): Promise<AdminProduct> {
+  const client = getSupabaseClient();
+  const slug = input.slug ?? `${slugify(input.name)}-${crypto.randomUUID().slice(0, 8)}`;
+  const values = {
+    category_id: input.category_id,
+    slug,
+    name: input.name.trim(),
+    description: input.description.trim(),
+    price: input.price,
+    image_url: input.image_url.trim(),
+    badge: input.badge?.trim() || null,
+    is_active: input.is_active,
+    is_available: input.is_available,
+  };
+  const result = input.id
+    ? await client.from("products").update(values).eq("id", input.id).select("*").single()
+    : await client.from("products").insert(values).select("*").single();
+  if (result.error) throw new Error(result.error.message);
+  return result.data;
+}
+
+export async function uploadProductImage(
+  file: File,
+  folder: "products" | "promotions" = "products",
+): Promise<string> {
+  if (!["image/jpeg", "image/png", "image/webp"].includes(file.type)) {
+    throw new Error("Choose a JPG, PNG, or WebP image.");
+  }
+  if (file.size > 5 * 1024 * 1024) {
+    throw new Error("Product images must be 5 MB or smaller.");
+  }
+  const safeName = file.name.replace(/[^a-zA-Z0-9._-]/g, "-");
+  const path = `${folder}/${crypto.randomUUID()}-${safeName}`;
+  const bucket = getSupabaseClient().storage.from("product-images");
+  const { error } = await bucket.upload(path, file, {
+    cacheControl: "3600",
+    contentType: file.type,
+    upsert: false,
+  });
+  if (error) throw new Error(error.message);
+  return bucket.getPublicUrl(path).data.publicUrl;
+}
+
+export async function fetchAdminPromotions(): Promise<PromotionRow[]> {
+  const { data, error } = await getSupabaseClient()
+    .from("promotions")
+    .select("*")
+    .order("sort_order")
+    .order("created_at", { ascending: false });
+  if (error) throw new Error(error.message);
+  return data;
+}
+
+export async function saveAdminPromotion(input: PromotionInput): Promise<PromotionRow> {
+  const client = getSupabaseClient();
+  const values = {
+    title: input.title.trim(),
+    description: input.description.trim(),
+    offer_label: input.offer_label?.trim() || null,
+    image_url: input.image_url?.trim() || null,
+    call_to_action: input.call_to_action.trim() || "Find your favorites",
+    sort_order: input.sort_order,
+    is_active: input.is_active,
+  };
+  const result = input.id
+    ? await client.from("promotions").update(values).eq("id", input.id).select("*").single()
+    : await client.from("promotions").insert(values).select("*").single();
+  if (result.error) throw new Error(result.error.message);
+  return result.data;
+}
+
+export async function fetchAdminDashboardSummary(): Promise<AdminDashboardSummary> {
+  const { data, error } = await getSupabaseClient().rpc("admin_dashboard_summary");
+  if (error) throw new Error(error.message);
+  if (!isRecord(data) || !Array.isArray(data.daily_sales) || !Array.isArray(data.monthly_sales)) {
+    throw new Error("The server returned an invalid dashboard summary.");
+  }
+  return {
+    today_total_orders: readNumber(data, "today_total_orders"),
+    today_sales: readNumber(data, "today_sales"),
+    pending_orders: readNumber(data, "pending_orders"),
+    preparing_orders: readNumber(data, "preparing_orders"),
+    completed_orders: readNumber(data, "completed_orders"),
+    scheduled_advance_orders: readNumber(data, "scheduled_advance_orders"),
+    current_month_sales: readNumber(data, "current_month_sales"),
+    daily_sales: data.daily_sales.map((point) => {
+      if (!isRecord(point)) throw new Error("The server returned an invalid daily sales point.");
+      return { date: readString(point, "date"), sales: readNumber(point, "sales") };
+    }),
+    monthly_sales: data.monthly_sales.map((point) => {
+      if (!isRecord(point)) throw new Error("The server returned an invalid monthly sales point.");
+      return { month: readString(point, "month"), sales: readNumber(point, "sales") };
+    }),
+  };
+}
+
+export async function fetchBusinessSettings(): Promise<BusinessSettingsRow> {
+  const { data, error } = await getSupabaseClient()
+    .from("business_settings")
+    .select("*")
+    .eq("id", true)
+    .single();
+  if (error) throw new Error(error.message);
+  return data;
+}
+
+export async function saveBusinessSettings(
+  changes: Partial<Omit<BusinessSettingsRow, "id" | "updated_at">>,
+): Promise<BusinessSettingsRow> {
+  const { data, error } = await getSupabaseClient()
+    .from("business_settings")
+    .update(changes)
+    .eq("id", true)
+    .select("*")
+    .single();
+  if (error) throw new Error(error.message);
+  return data;
+}
+
+export async function submitOrder(
+  cart: CartItem[],
+  draft: CheckoutDraft,
+): Promise<CreatedOrder> {
+  const { data, error } = await getSupabaseClient().rpc("create_order", {
+    p_customer: {
+      full_name: draft.fullName.trim(),
+      mobile: draft.mobile.trim(),
+      address: draft.address.trim(),
+      purok_landmark: draft.purokLandmark.trim(),
+    },
+    p_items: cart.map(({ product, quantity }) => ({
+      product_id: product.id,
+      quantity,
+    })),
+    p_delivery_date: draft.deliveryDate,
+    p_delivery_time: draft.deliveryTime,
+    p_order_notes: draft.notes.trim(),
+  });
+  if (error) throw new Error(error.message);
+  const order = parseOrderSummary(data, true);
+  if (!("trackingToken" in order)) {
+    throw new Error("The server did not return a secure order tracking link.");
+  }
+  return order;
+}
+
+export async function trackOrder(
+  reference: string,
+  trackingToken: string,
+): Promise<OrderSummary> {
+  const { data, error } = await getSupabaseClient().rpc("track_order", {
+    p_order_reference: reference.trim(),
+    p_tracking_token: trackingToken,
+  });
+  if (error) throw new Error(error.message);
+  return parseOrderSummary(data, false);
+}
+
+export async function fetchAdminRole(userId: string): Promise<"owner" | "partner" | null> {
+  const { data, error } = await getSupabaseClient()
+    .from("admin_users")
+    .select("role")
+    .eq("user_id", userId)
+    .maybeSingle();
+  if (error) throw new Error(error.message);
+  return data?.role ?? null;
+}
+
+export async function fetchAdminOrders(limit = 100): Promise<AdminOrder[]> {
+  const client = getSupabaseClient();
+  const { data: orders, error: ordersError } = await client
+    .from("orders")
+    .select("*")
+    .order("created_at", { ascending: false })
+    .limit(limit);
+  if (ordersError) throw new Error(ordersError.message);
+  if (!orders.length) return [];
+
+  const { data: items, error: itemsError } = await client
+    .from("order_items")
+    .select("*")
+    .in("order_id", orders.map((order) => order.id));
+  if (itemsError) throw new Error(itemsError.message);
+  const itemsByOrder = new Map<string, OrderItemRow[]>();
+  for (const item of items) {
+    const current = itemsByOrder.get(item.order_id) ?? [];
+    current.push(item);
+    itemsByOrder.set(item.order_id, current);
+  }
+  return orders.map((order) => ({ ...order, items: itemsByOrder.get(order.id) ?? [] }));
+}
+
+export async function fetchAdminNotifications(limit = 30): Promise<AdminNotification[]> {
+  const { data, error } = await getSupabaseClient()
+    .from("notifications")
+    .select("*")
+    .order("created_at", { ascending: false })
+    .limit(limit);
+  if (error) throw new Error(error.message);
+  return data as AdminNotification[];
+}
+
+export async function markAdminNotificationRead(id: string): Promise<void> {
+  const { error } = await getSupabaseClient()
+    .from("notifications")
+    .update({ read_at: new Date().toISOString() })
+    .eq("id", id)
+    .is("read_at", null);
+  if (error) throw new Error(error.message);
+}
+
+export async function invokeAdminNotificationFunction<T>(
+  action: string,
+  payload: Record<string, unknown> = {},
+): Promise<T> {
+  const { data, error } = await getSupabaseClient().functions.invoke<T>("admin-push-subscriptions", {
+    body: { action, ...payload },
+  });
+  if (error) throw new Error(await describeFunctionError(error));
+  if (data === null) throw new Error("The notification service returned an empty response.");
+  return data;
+}
+
+async function describeFunctionError(error: Error): Promise<string> {
+  if (error instanceof FunctionsFetchError) {
+    const cause = error.context instanceof Error ? ` ${error.context.message}` : "";
+    return `Could not reach the admin-push-subscriptions Edge Function.${cause} Verify it is deployed to the same Supabase project configured in the app, then check browser Network/CORS errors.`;
+  }
+  if (error instanceof FunctionsHttpError || error instanceof FunctionsRelayError) {
+    const response = error.context;
+    if (response instanceof Response) {
+      const detail = await readFunctionErrorResponse(response);
+      return `${error.message} (HTTP ${response.status})${detail ? `: ${detail}` : ""}`;
+    }
+  }
+  return error.message;
+}
+
+async function readFunctionErrorResponse(response: Response): Promise<string> {
+  try {
+    const body: unknown = await response.clone().json();
+    if (isRecord(body)) {
+      const message = body.error ?? body.message;
+      if (typeof message === "string") return message;
+    }
+    return "";
+  } catch {
+    try {
+      return (await response.clone().text()).slice(0, 500);
+    } catch {
+      return "";
+    }
+  }
+}
+
+export async function updateAdminOrderStatus(
+  orderId: string,
+  status: OrderStatus,
+): Promise<OrderRow> {
+  const { data, error } = await getSupabaseClient()
+    .from("orders")
+    .update({ status })
+    .eq("id", orderId)
+    .select("*")
+    .single();
+  if (error) throw new Error(error.message);
+  return data;
+}
+
+export async function signInAdmin(email: string, password: string): Promise<User> {
+  const { data, error } = await getSupabaseClient().auth.signInWithPassword({
+    email,
+    password,
+  });
+  if (error) throw new Error(error.message);
+  return data.user;
+}
+
+function parseOrderSummary(value: unknown, includeToken: true): CreatedOrder;
+function parseOrderSummary(value: unknown, includeToken: false): OrderSummary;
+function parseOrderSummary(value: unknown, includeToken: boolean): OrderSummary | CreatedOrder {
+  if (!isRecord(value) || !Array.isArray(value.items)) {
+    throw new Error("The server returned an invalid order response.");
+  }
+  const reference = readString(value, "order_reference");
+  const status = readString(value, "status");
+  const deliveryDate = readString(value, "delivery_date");
+  const deliveryTime = readString(value, "delivery_time");
+  const paymentMethod = readString(value, "payment_method");
+  if (!orderStatuses.includes(status as OrderStatus) || paymentMethod !== "Cash on Delivery") {
+    throw new Error("The server returned an invalid order response.");
+  }
+  const items = value.items.map((item) => {
+    if (!isRecord(item)) throw new Error("The server returned an invalid order item.");
+    return {
+      productId: readString(item, "product_id"),
+      name: readString(item, "product_name"),
+      image: readString(item, "product_image_url"),
+      unitPrice: readNumber(item, "unit_price"),
+      quantity: readNumber(item, "quantity"),
+    };
+  });
+  const summary: OrderSummary = {
+    reference,
+    status: status as OrderStatus,
+    deliveryDate,
+    deliveryTime: deliveryTime.slice(0, 5),
+    slotIntervalMinutes: readNumber(value, "slot_interval_minutes"),
+    timezone: readString(value, "timezone"),
+    subtotal: readNumber(value, "subtotal"),
+    deliveryFee: readNumber(value, "delivery_fee"),
+    discount: readNumber(value, "discount"),
+    total: readNumber(value, "total"),
+    paymentMethod: "Cash on Delivery",
+    items,
+  };
+  if (!includeToken) return summary;
+  return { ...summary, trackingToken: readString(value, "tracking_token") };
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function readString(value: Record<string, unknown>, key: string): string {
+  const field = value[key];
+  if (typeof field !== "string" || field.length === 0) {
+    throw new Error("The server returned an incomplete order response.");
+  }
+  return field;
+}
+
+function readNumber(value: Record<string, unknown>, key: string): number {
+  const field = value[key];
+  if (typeof field !== "number" || !Number.isFinite(field)) {
+    throw new Error("The server returned an incomplete order response.");
+  }
+  return field;
+}
+
+function slugify(value: string): string {
+  const slug = value
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-|-$/g, "");
+  if (!slug) throw new Error("Product name must contain letters or numbers.");
+  return slug;
+}
