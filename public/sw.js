@@ -2,10 +2,14 @@ const CACHE_NAME = "obeds-menu-v1";
 const APP_SHELL = [
   "/",
   "/manifest.webmanifest",
+  "/admin-manifest.webmanifest",
   "/icons/obed-menu.svg",
   "/icons/obed-menu-180.png",
   "/icons/obed-menu-192.png",
   "/icons/obed-menu-512.png",
+  "/icons/obed-admin-180.png",
+  "/icons/obed-admin-192.png",
+  "/icons/obed-admin-512.png",
 ];
 
 self.addEventListener("install", (event) => {

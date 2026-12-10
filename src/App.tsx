@@ -204,6 +204,20 @@ function App() {
 
   const isAdmin = location.pathname.startsWith("/admin");
 
+  useEffect(() => {
+    const manifestLink = document.querySelector<HTMLLinkElement>("#app-manifest");
+    const touchIconLink = document.querySelector<HTMLLinkElement>("#app-touch-icon");
+    const appleTitle = document.querySelector<HTMLMetaElement>("#apple-mobile-web-app-title");
+    if (!manifestLink || !touchIconLink || !appleTitle) {
+      throw new Error("The app installation metadata is missing from the document head.");
+    }
+
+    manifestLink.href = isAdmin ? "/admin-manifest.webmanifest" : "/manifest.webmanifest";
+    touchIconLink.href = isAdmin ? "/icons/obed-admin-180.png" : "/icons/obed-menu-180.png";
+    appleTitle.content = isAdmin ? "Admin" : "Obed's Menu";
+    document.title = isAdmin ? "Obed's Admin" : "Obed's Menu — A little something special";
+  }, [isAdmin]);
+
   return (
     <InstallAppContext.Provider value={{
       canInstall: Boolean(installPrompt),
@@ -2624,6 +2638,7 @@ function AdminNotificationSettings({ role }: { role: "owner" | "partner" }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+  const [devicePushManager, setDevicePushManager] = useState<PushManager | null>(null);
 
   const refresh = useCallback(async () => {
     const result = await invokeAdminNotificationFunction<NotificationAdminSettings>("settings");
@@ -2642,9 +2657,18 @@ function AdminNotificationSettings({ role }: { role: "owner" | "partner" }) {
       });
     if (!("serviceWorker" in navigator)) return () => { active = false; };
     void navigator.serviceWorker.ready
-      .then((registration) => registration.pushManager.getSubscription())
+      .then((registration) => {
+        if (!registration.pushManager) {
+          if (active) {
+            setError("Push notifications are unavailable in this browser context. On iPhone, install Obed's Admin on the Home Screen and open the installed app first.");
+          }
+          return null;
+        }
+        if (active) setDevicePushManager(registration.pushManager);
+        return registration.pushManager.getSubscription();
+      })
       .then((subscription) => {
-        if (active) setHasDeviceSubscription(Boolean(subscription));
+        if (active && subscription) setHasDeviceSubscription(true);
       })
       .catch((cause: unknown) => {
         if (active) setError(cause instanceof Error ? cause.message : "Could not check this device's push subscription.");
@@ -2686,7 +2710,11 @@ function AdminNotificationSettings({ role }: { role: "owner" | "partner" }) {
     setNotice("");
     try {
       const registration = await navigator.serviceWorker.ready;
-      const existing = await registration.pushManager.getSubscription();
+      const pushManager = registration.pushManager;
+      if (!pushManager) {
+        throw new Error("Push notifications are unavailable in this browser context. On iPhone, install Obed's Admin on the Home Screen and open the installed app first.");
+      }
+      const existing = await pushManager.getSubscription();
       if (existing) {
         await invokeAdminNotificationFunction("unsubscribe", { endpoint: existing.endpoint });
         if (!await existing.unsubscribe()) throw new Error("The browser could not remove this device's push subscription.");
@@ -2696,7 +2724,7 @@ function AdminNotificationSettings({ role }: { role: "owner" | "partner" }) {
         const permission = await Notification.requestPermission();
         if (permission !== "granted") throw new Error("Allow notifications in your browser settings to subscribe this device.");
         const { publicKey } = await invokeAdminNotificationFunction<{ publicKey: string }>("push-key");
-        const subscription = await registration.pushManager.subscribe({
+        const subscription = await pushManager.subscribe({
           userVisibleOnly: true,
           applicationServerKey: decodeVapidKey(publicKey),
         });
@@ -2719,8 +2747,8 @@ function AdminNotificationSettings({ role }: { role: "owner" | "partner" }) {
 
   const pushSupported = typeof window !== "undefined"
     && "Notification" in window
-    && "PushManager" in window
-    && "serviceWorker" in navigator;
+    && "serviceWorker" in navigator
+    && devicePushManager !== null;
 
   return (
     <section className="admin-panel settings-panel notification-settings-panel">
@@ -2735,7 +2763,7 @@ function AdminNotificationSettings({ role }: { role: "owner" | "partner" }) {
               <button type="button" className="button button-outline notification-device-button" disabled={!pushSupported || busy} onClick={() => void manageThisDevice()}>
                 <Smartphone size={15} /> {busy ? "Updating…" : hasDeviceSubscription ? "Unsubscribe this device" : "Subscribe this device"}
               </button>
-              {!pushSupported && <small className="field-note">Push requires a supported browser and a secure HTTPS connection.</small>}
+              {!pushSupported && <small className="field-note">Push requires a supported browser and a secure HTTPS connection. On iPhone, use this from Obed&apos;s Admin after adding it to the Home Screen.</small>}
               <div className="notification-device-summary">{settings?.devices.map((device) => <span key={device.role}>{device.role === "owner" ? "Owner" : "Partner"} · {device.count} {device.count === 1 ? "device" : "devices"}</span>)}</div>
               {settings?.push_enabled && settings.devices.every((device) => device.count === 0) && <small className="field-note">Push is enabled, but no admin devices have subscribed yet.</small>}
             </div>
