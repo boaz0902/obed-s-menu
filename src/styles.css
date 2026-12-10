@@ -668,6 +668,7 @@ h1 em, h2 em { color: var(--gold-light); font-weight: 500; }
 .admin-order-info-grid > div > span, .order-timeline > b { color: #9c895f; font-size: 7px; letter-spacing: .1em; text-transform: uppercase; }
 .admin-order-info-grid > div > b, .admin-order-info-grid > div > small { color: #77746a; font-size: 8px; line-height: 1.6; overflow-wrap: anywhere; }
 .admin-order-info-grid > div > b { color: #5c594f; font-weight: 500; }
+.admin-order-map { width: 100%; height: 180px; margin-top: 5px; border: 1px solid #e5e2da; background: #f0eee7; }
 .admin-location-link { width: fit-content; margin-top: 2px; display: flex; align-items: center; gap: 5px; color: #8d7447; font-size: 9px; text-decoration: underline; text-underline-offset: 3px; }
 .order-timeline { margin-top: 13px; padding-top: 10px; display: flex; flex-wrap: wrap; gap: 7px 12px; border-top: 1px solid #efede6; }
 .order-timeline > b { width: 100%; }

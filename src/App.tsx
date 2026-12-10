@@ -1953,13 +1953,20 @@ function AdminOrders() {
                   {typeof order.delivery_latitude === "number" && typeof order.delivery_longitude === "number" && (
                     <>
                       <small>{order.delivery_latitude.toFixed(6)}, {order.delivery_longitude.toFixed(6)}</small>
+                      <iframe
+                        className="admin-order-map"
+                        src={`https://maps.google.com/maps?q=${order.delivery_latitude},${order.delivery_longitude}&z=16&output=embed`}
+                        title={`Delivery location for order ${order.order_reference}`}
+                        loading="lazy"
+                        referrerPolicy="no-referrer-when-downgrade"
+                      />
                       <a
                         className="admin-location-link"
                         href={`https://www.google.com/maps/search/?api=1&query=${order.delivery_latitude},${order.delivery_longitude}`}
                         target="_blank"
                         rel="noreferrer"
                       >
-                        <MapPin size={12} /> Open pinned location
+                        <MapPin size={12} /> Open larger map
                       </a>
                     </>
                   )}
