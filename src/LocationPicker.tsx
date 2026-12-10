@@ -1,17 +1,30 @@
+/// <reference types="google.maps" />
 import { useEffect, useRef, useState } from "react";
-import * as L from "leaflet";
+import { importLibrary, setOptions } from "@googlemaps/js-api-loader";
 import { MapPin } from "lucide-react";
-import "leaflet/dist/leaflet.css";
 
 export type MapCoordinates = {
   latitude: number;
   longitude: number;
 };
 
+let googleMapsPromise: Promise<google.maps.MapsLibrary> | null = null;
+
 const businessLocation: MapCoordinates = {
   latitude: 7.316744899887704,
   longitude: 125.6889968161894,
 };
+
+function loadGoogleMaps(apiKey: string): Promise<google.maps.MapsLibrary> {
+  if (!googleMapsPromise) {
+    setOptions({ key: apiKey, v: "weekly" });
+    googleMapsPromise = importLibrary("maps").catch((error: unknown) => {
+      googleMapsPromise = null;
+      throw error;
+    });
+  }
+  return googleMapsPromise;
+}
 
 export function LocationPicker({
   value,
@@ -21,9 +34,14 @@ export function LocationPicker({
   onChange: (coordinates: MapCoordinates) => void;
 }) {
   const mapElement = useRef<HTMLDivElement>(null);
-  const mapRef = useRef<L.Map | null>(null);
-  const markerRef = useRef<L.Marker | null>(null);
+  const mapRef = useRef<google.maps.Map | null>(null);
+  const markerRef = useRef<google.maps.Marker | null>(null);
+  const pinLocationRef = useRef<((coordinates: MapCoordinates) => void) | null>(null);
   const onChangeRef = useRef(onChange);
+  const valueRef = useRef(value);
+  const apiKey = import.meta.env.VITE_GOOGLE_MAPS_API_KEY?.trim() ?? "";
+  const [mapReady, setMapReady] = useState(false);
+  const [mapError, setMapError] = useState("");
   const [locationMessage, setLocationMessage] = useState("");
   const [locating, setLocating] = useState(false);
 
@@ -32,60 +50,88 @@ export function LocationPicker({
   }, [onChange]);
 
   useEffect(() => {
-    if (!mapElement.current) return;
-
-    const map = L.map(mapElement.current, {
-      scrollWheelZoom: false,
-      zoomControl: true,
-    }).setView([businessLocation.latitude, businessLocation.longitude], 16);
-    L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
-      maxZoom: 19,
-      attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
-    }).addTo(map);
-    map.on("click", (event: L.LeafletMouseEvent) => {
-      onChangeRef.current({
-        latitude: event.latlng.lat,
-        longitude: event.latlng.lng,
-      });
-    });
-    mapRef.current = map;
-
-    return () => {
-      map.remove();
-      mapRef.current = null;
-      markerRef.current = null;
-    };
-  }, []);
+    valueRef.current = value;
+  }, [value]);
 
   useEffect(() => {
-    const map = mapRef.current;
-    if (!map || !value) return;
-
-    const point = L.latLng(value.latitude, value.longitude);
-    if (markerRef.current) {
-      markerRef.current.setLatLng(point);
+    if (!mapElement.current) return;
+    if (!apiKey) {
+      setMapError("Google Maps is not configured. Add VITE_GOOGLE_MAPS_API_KEY to the app environment.");
       return;
     }
 
-    const icon = L.divIcon({
-      className: "delivery-map-marker",
-      html: "<span></span>",
-      iconSize: [28, 36],
-      iconAnchor: [14, 34],
-    });
-    const marker = L.marker(point, { draggable: true, icon }).addTo(map);
-    marker.on("dragend", () => {
-      const selected = marker.getLatLng();
-      onChangeRef.current({
-        latitude: selected.lat,
-        longitude: selected.lng,
+    let active = true;
+    void loadGoogleMaps(apiKey)
+      .then((mapsLibrary) => {
+        if (!active || !mapElement.current) return;
+
+        const map = new mapsLibrary.Map(mapElement.current, {
+          center: { lat: businessLocation.latitude, lng: businessLocation.longitude },
+          zoom: 16,
+          mapTypeControl: false,
+          streetViewControl: false,
+          fullscreenControl: true,
+        });
+        mapRef.current = map;
+        map.addListener("click", (event: google.maps.MapMouseEvent) => {
+          if (!event.latLng) return;
+          onChangeRef.current({
+            latitude: event.latLng.lat(),
+            longitude: event.latLng.lng(),
+          });
+        });
+        pinLocationRef.current = (coordinates) => {
+          const position = { lat: coordinates.latitude, lng: coordinates.longitude };
+          if (!markerRef.current) {
+            const marker = new google.maps.Marker({
+              map,
+              position,
+              draggable: true,
+              title: "Selected delivery location",
+            });
+            marker.addListener("dragend", () => {
+              const selected = marker.getPosition();
+              if (!selected) return;
+              onChangeRef.current({
+                latitude: selected.lat(),
+                longitude: selected.lng(),
+              });
+            });
+            markerRef.current = marker;
+            map.panTo(position);
+            return;
+          }
+          markerRef.current.setPosition(position);
+        };
+        if (valueRef.current) pinLocationRef.current(valueRef.current);
+        setMapReady(true);
+        setMapError("");
+      })
+      .catch((error: unknown) => {
+        if (!active) return;
+        console.error("Google Maps failed to load.", error);
+        setMapError("Google Maps could not load. Check the API key, Maps JavaScript API access, billing, and network connection.");
       });
-    });
-    markerRef.current = marker;
-    map.setView(point, Math.max(map.getZoom(), 16));
+
+    return () => {
+      active = false;
+      if (markerRef.current) {
+        google.maps.event.clearInstanceListeners(markerRef.current);
+        markerRef.current.setMap(null);
+      }
+      if (mapRef.current) google.maps.event.clearInstanceListeners(mapRef.current);
+      mapRef.current = null;
+      markerRef.current = null;
+      pinLocationRef.current = null;
+    };
+  }, [apiKey]);
+
+  useEffect(() => {
+    if (value) pinLocationRef.current?.(value);
   }, [value]);
 
   function useCurrentLocation() {
+    if (!mapReady) return;
     if (!navigator.geolocation) {
       setLocationMessage("Your browser does not support location access. Tap the map to place your pin.");
       return;
@@ -122,16 +168,19 @@ export function LocationPicker({
           <b>Pin your delivery location</b>
           <p>Tap the map to place the pin, or drag it to the exact spot.</p>
         </div>
-        <button type="button" className="button button-outline location-button" onClick={useCurrentLocation} disabled={locating}>
-          <MapPin size={14} aria-hidden="true" /> {locating ? "Finding you…" : "Use my location"}
+        <button type="button" className="button button-outline location-button" onClick={useCurrentLocation} disabled={locating || !mapReady}>
+          <MapPin size={14} aria-hidden="true" /> {locating ? "Finding you…" : mapReady ? "Use my location" : "Map unavailable"}
         </button>
       </div>
-      <div
-        ref={mapElement}
-        className="delivery-location-map"
-        role="application"
-        aria-label="Interactive map to select your delivery location"
-      />
+      <div className="delivery-location-map">
+        <div
+          ref={mapElement}
+          className="google-delivery-map"
+          role="application"
+          aria-label="Google Map to select your delivery location"
+        />
+        {mapError && <p className="map-api-error" role="alert">{mapError}</p>}
+      </div>
       {value && (
         <p className="location-coordinates">
           Pin selected · {value.latitude.toFixed(6)}, {value.longitude.toFixed(6)}

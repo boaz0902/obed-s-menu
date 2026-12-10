@@ -22,9 +22,10 @@ Copy `.env.example` to `.env.local` and set:
 ```dotenv
 VITE_SUPABASE_URL=https://YOUR_PROJECT_REF.supabase.co
 VITE_SUPABASE_PUBLISHABLE_KEY=YOUR_SUPABASE_PUBLISHABLE_OR_ANON_KEY
+VITE_GOOGLE_MAPS_API_KEY=YOUR_RESTRICTED_GOOGLE_MAPS_BROWSER_KEY
 ```
 
-Only the project URL and publishable/anon key belong in the frontend. Never put a service-role key in a `VITE_` variable or in this repository. Without these values, the site explicitly shows a sample menu and disables order submission.
+The Google Maps browser key is public in the built app; restrict it by HTTP referrer to your local development and production domains, and enable the Maps JavaScript API for its Google Cloud project. Google Maps may also require billing to be enabled. Never put a Supabase service-role key, VAPID private key, SMS key, or webhook secret in a `VITE_` variable or in this repository. Supabase still controls order submission; the map key alone does not grant database access.
 
 ## Supabase setup
 
@@ -43,7 +44,7 @@ Only the project URL and publishable/anon key belong in the frontend. Never put 
 
 For a hosted project without Docker, you can apply each SQL file in `supabase/migrations/` in filename order using the Dashboard SQL Editor. Run each migration only after the previous one succeeds. Dashboard-applied SQL is not added to the Supabase CLI migration history; do not later run `supabase db push` against that project unless its migration history has been reconciled.
 
-The customer menu is public-read. Admins can create reusable flavor choices with names and extra-flavor prices, then assign them to individual products. Customers choose one included flavor in the cart drawer or cart page; any additional selected flavors are charged at their configured price per item. Checkout calls `create_order`, which accepts product IDs, quantities, flavor IDs, and map coordinates—not client totals—and validates assignments, coordinates, current prices, delivery fee, free-delivery eligibility, and order totals in PostgreSQL. Orders retain included/extra flavor name and price snapshots, as well as delivery coordinates. The business location on the home page uses the supplied Google Maps embed; checkout uses a Leaflet/OpenStreetMap pin picker with browser geolocation. Delivery dates, operating days, hours, and slot alignment are validated again by the RPC. Order tracking uses a high-entropy private token; only its SHA-256 hash is stored. The token is placed in the URL fragment (not sent in HTTP requests), so customers should treat the confirmation tracking link as private.
+The customer menu is public-read. Admins can create reusable flavor choices with names and extra-flavor prices, then assign them to individual products. Customers choose one included flavor in the cart drawer or cart page; any additional selected flavors are charged at their configured price per item. Checkout calls `create_order`, which accepts product IDs, quantities, flavor IDs, and map coordinates—not client totals—and validates assignments, coordinates, current prices, delivery fee, free-delivery eligibility, and order totals in PostgreSQL. Orders retain included/extra flavor name and price snapshots, as well as delivery coordinates. The business location on the home page uses the supplied Google Maps embed; checkout uses the Google Maps JavaScript API for its pin picker and browser-geolocation control. Delivery dates, operating days, hours, and slot alignment are validated again by the RPC. Order tracking uses a high-entropy private token; only its SHA-256 hash is stored. The token is placed in the URL fragment (not sent in HTTP requests), so customers should treat the confirmation tracking link as private.
 
 ## Admin accounts
 
@@ -116,8 +117,9 @@ The project is a Vite static site. `vercel.json` sends app routes to the SPA ent
    | --- | --- | --- |
    | `VITE_SUPABASE_URL` | `https://YOUR_PROJECT_REF.supabase.co` | Public, required |
    | `VITE_SUPABASE_PUBLISHABLE_KEY` | Supabase publishable/anon key | Public, required |
+   | `VITE_GOOGLE_MAPS_API_KEY` | Restricted browser key with Maps JavaScript API enabled | Public, required for customer location picker |
 
-   These are Vite build-time variables and are included in browser assets. The publishable key is expected to be public; access control must come from RLS and server-side authorization. Never set the Supabase service-role key, VAPID private key, Semaphore key, or webhook secret as a Vercel `VITE_` variable. `.env.example` contains placeholders only; `.env.local` is ignored by git.
+   These are Vite build-time variables and are included in browser assets. Restrict the Google Maps key to your production and preview domains and only the Maps JavaScript API. The Supabase publishable key and restricted Maps key are expected to be public; access control must come from RLS and server-side authorization. Never set the Supabase service-role key, VAPID private key, Semaphore key, or webhook secret as a Vercel `VITE_` variable. `.env.example` contains placeholders only; `.env.local` is ignored by git.
 4. Deploy the production build:
 
    ```sh
