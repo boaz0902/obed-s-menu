@@ -1513,12 +1513,21 @@ function AdminNotificationCenter() {
   const navigate = useNavigate();
   const [notifications, setNotifications] = useState<AdminNotification[]>([]);
   const [open, setOpen] = useState(false);
-  const [soundEnabled, setSoundEnabled] = useState(false);
+  const [soundEnabled, setSoundEnabled] = useState(readNotificationSoundPreference);
   const [error, setError] = useState("");
   const seenIds = useRef(new Set<string>());
   const seenIncomingOrders = useRef(new Set<string>());
   const soundEnabledRef = useRef(soundEnabled);
   soundEnabledRef.current = soundEnabled;
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem("obeds-menu-admin-notification-sound", String(soundEnabled));
+    } catch (cause) {
+      console.error("Could not save notification sound preference.", cause);
+      setError("Your sound preference could not be saved in this browser.");
+    }
+  }, [soundEnabled]);
 
   useEffect(() => {
     let active = true;
@@ -1640,6 +1649,15 @@ function AdminNotificationCenter() {
       )}
     </div>
   );
+}
+
+function readNotificationSoundPreference(): boolean {
+  try {
+    return window.localStorage.getItem("obeds-menu-admin-notification-sound") !== "false";
+  } catch (cause) {
+    console.error("Could not read notification sound preference.", cause);
+    return true;
+  }
 }
 
 let notificationAudioContext: AudioContext | null = null;
