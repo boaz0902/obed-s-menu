@@ -1599,6 +1599,7 @@ function AdminNotificationCenter() {
   const [open, setOpen] = useState(false);
   const [soundEnabled, setSoundEnabled] = useState(readNotificationSoundPreference);
   const [error, setError] = useState("");
+  const [liveError, setLiveError] = useState("");
   const seenIds = useRef(new Set<string>());
   const seenIncomingOrders = useRef(new Set<string>());
   const soundEnabledRef = useRef(soundEnabled);
@@ -1615,6 +1616,26 @@ function AdminNotificationCenter() {
 
   useEffect(() => {
     let active = true;
+    const refreshNotifications = () => {
+      void fetchAdminNotifications()
+        .then((rows) => {
+          if (!active) return;
+          const deduped = dedupeNotifications(rows);
+          for (const row of deduped) {
+            seenIds.current.add(row.id);
+            if (row.event_type === "incoming_order" && row.order_id) seenIncomingOrders.current.add(row.order_id);
+          }
+          setNotifications((current) => {
+            const merged = dedupeNotifications([...deduped, ...current]);
+            return merged
+              .sort((left, right) => Date.parse(right.created_at) - Date.parse(left.created_at))
+              .slice(0, 30);
+          });
+        })
+        .catch((cause: unknown) => {
+          if (active) setError(cause instanceof Error ? cause.message : "Could not load notifications.");
+        });
+    };
     const mergeNotification = (next: AdminNotification) => {
       if (seenIds.current.has(next.id)) return;
       if (next.event_type === "incoming_order" && next.order_id && seenIncomingOrders.current.has(next.order_id)) return;
@@ -1628,32 +1649,35 @@ function AdminNotificationCenter() {
       }
     };
 
-    void fetchAdminNotifications()
-      .then((rows) => {
-        if (!active) return;
-        const deduped = dedupeNotifications(rows);
-        for (const row of deduped) {
-          seenIds.current.add(row.id);
-          if (row.event_type === "incoming_order" && row.order_id) seenIncomingOrders.current.add(row.order_id);
-        }
-        setNotifications(deduped);
-      })
-      .catch((cause: unknown) => {
-        if (active) setError(cause instanceof Error ? cause.message : "Could not load notifications.");
-      });
-    const channel = getSupabaseClient()
+    const client = getSupabaseClient();
+    const refreshOnResume = () => {
+      if (document.visibilityState !== "visible") return;
+      client.realtime.connect();
+      refreshNotifications();
+    };
+    refreshNotifications();
+    document.addEventListener("visibilitychange", refreshOnResume);
+    window.addEventListener("pageshow", refreshOnResume);
+    window.addEventListener("online", refreshOnResume);
+    const channel = client
       .channel("admin-incoming-notifications")
       .on("postgres_changes", { event: "INSERT", schema: "public", table: "notifications" }, (event) => {
         mergeNotification(event.new as AdminNotification);
       })
       .subscribe((status, channelError) => {
-        if (active && status === "CHANNEL_ERROR") {
-          setError(channelError?.message ?? "Live notifications could not connect.");
+        if (!active) return;
+        if (status === "SUBSCRIBED") {
+          setLiveError("");
+        } else if (status === "CHANNEL_ERROR" || status === "TIMED_OUT") {
+          setLiveError(channelError?.message ?? "Live notifications could not connect.");
         }
       });
     return () => {
       active = false;
-      void getSupabaseClient().removeChannel(channel);
+      document.removeEventListener("visibilitychange", refreshOnResume);
+      window.removeEventListener("pageshow", refreshOnResume);
+      window.removeEventListener("online", refreshOnResume);
+      void client.removeChannel(channel);
     };
   }, []);
 
@@ -1702,7 +1726,7 @@ function AdminNotificationCenter() {
               {soundEnabled ? <Volume2 size={16} /> : <VolumeX size={16} />}
             </button>
           </div>
-          {error && <p className="notification-error" role="alert">{error}</p>}
+          {(error || liveError) && <p className="notification-error" role="alert">{error || liveError}</p>}
           <div className="notification-list">
             {notifications.length === 0 ? <p className="notification-empty">New order alerts will appear here.</p> : notifications.map((notification) => {
               const payload = notification.payload && typeof notification.payload === "object" && !Array.isArray(notification.payload)
