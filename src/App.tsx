@@ -1381,6 +1381,7 @@ function AdminRoute() {
   const [role, setRole] = useState<"owner" | "partner" | null>(null);
   const [roleLoading, setRoleLoading] = useState(false);
   const [gateError, setGateError] = useState("");
+  const recoveringSession = useRef(false);
 
   useEffect(() => {
     if (!isSupabaseConfigured()) {
@@ -1406,6 +1407,41 @@ function AdminRoute() {
     return () => {
       active = false;
       subscription.unsubscribe();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!isSupabaseConfigured()) return;
+    const client = getSupabaseClient();
+    const recoverConnection = () => {
+      if (document.visibilityState !== "visible" || recoveringSession.current) return;
+      recoveringSession.current = true;
+      void (async () => {
+        try {
+          const { data, error } = await client.auth.getSession();
+          if (error) throw error;
+          let currentSession = data.session;
+          if (currentSession?.expires_at && currentSession.expires_at <= Math.floor(Date.now() / 1000) + 60) {
+            const { data: refreshed, error: refreshError } = await client.auth.refreshSession();
+            if (refreshError) throw refreshError;
+            currentSession = refreshed.session;
+          }
+          setSession(currentSession);
+          client.realtime.connect();
+        } catch (cause) {
+          console.error("Could not restore the admin connection after returning to the app.", cause);
+        } finally {
+          recoveringSession.current = false;
+        }
+      })();
+    };
+    document.addEventListener("visibilitychange", recoverConnection);
+    window.addEventListener("pageshow", recoverConnection);
+    window.addEventListener("online", recoverConnection);
+    return () => {
+      document.removeEventListener("visibilitychange", recoverConnection);
+      window.removeEventListener("pageshow", recoverConnection);
+      window.removeEventListener("online", recoverConnection);
     };
   }, []);
 
@@ -2745,6 +2781,20 @@ function AdminNotificationSettings({ role }: { role: "owner" | "partner" }) {
     }
   }
 
+  async function sendTestPush() {
+    setBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      const result = await invokeAdminNotificationFunction<{ sent: number }>("test-push");
+      setNotice(`Test push sent to ${result.sent} subscribed ${result.sent === 1 ? "device" : "devices"}.`);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Could not send a test push.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
   const pushSupported = typeof window !== "undefined"
     && "Notification" in window
     && "serviceWorker" in navigator
@@ -2763,6 +2813,10 @@ function AdminNotificationSettings({ role }: { role: "owner" | "partner" }) {
               <button type="button" className="button button-outline notification-device-button" disabled={!pushSupported || busy} onClick={() => void manageThisDevice()}>
                 <Smartphone size={15} /> {busy ? "Updating…" : hasDeviceSubscription ? "Unsubscribe this device" : "Subscribe this device"}
               </button>
+              <button type="button" className="button button-outline notification-device-button" disabled={!hasDeviceSubscription || busy} onClick={() => void sendTestPush()}>
+                Send test push
+              </button>
+              <small className="field-note">A test push checks this account&apos;s device delivery. New-order alerts also require the Supabase notifications database webhook.</small>
               {!pushSupported && <small className="field-note">Push requires a supported browser and a secure HTTPS connection. On iPhone, use this from Obed&apos;s Admin after adding it to the Home Screen.</small>}
               <div className="notification-device-summary">{settings?.devices.map((device) => <span key={device.role}>{device.role === "owner" ? "Owner" : "Partner"} · {device.count} {device.count === 1 ? "device" : "devices"}</span>)}</div>
               {settings?.push_enabled && settings.devices.every((device) => device.count === 0) && <small className="field-note">Push is enabled, but no admin devices have subscribed yet.</small>}

@@ -47,6 +47,8 @@ Deno.serve(async (request) => {
       return await saveSubscription(user.id, body.subscription);
     case "unsubscribe":
       return await removeSubscription(user.id, body.endpoint);
+    case "test-push":
+      return await sendTestPush(user.id);
     case "push-key": {
       const key = Deno.env.get("VAPID_PUBLIC_KEY");
       if (!key || !hasPushConfiguration()) {
@@ -58,6 +60,59 @@ Deno.serve(async (request) => {
       return json({ error: "Unsupported notification action." }, 400);
   }
 });
+
+async function sendTestPush(userId: string) {
+  const publicKey = Deno.env.get("VAPID_PUBLIC_KEY");
+  const privateKey = Deno.env.get("VAPID_PRIVATE_KEY");
+  const subject = Deno.env.get("VAPID_SUBJECT");
+  const siteUrl = getPublicSiteUrl();
+  if (!publicKey || !privateKey || !subject || !siteUrl) {
+    return json({ error: "Push notifications are not configured on the server." }, 503);
+  }
+
+  const { data: subscriptions, error } = await service
+    .from("admin_push_subscriptions")
+    .select("id,endpoint,p256dh,auth")
+    .eq("user_id", userId);
+  if (error) return json({ error: "Could not load this admin account's push subscriptions." }, 500);
+  if (!subscriptions?.length) {
+    return json({ error: "Subscribe this device to push notifications before sending a test." }, 409);
+  }
+
+  webpush.setVapidDetails(subject, publicKey, privateKey);
+  const payload = JSON.stringify({
+    title: "Obed's Menu push test",
+    body: "Push notifications are working on this device.",
+    url: `${siteUrl}/admin/settings`,
+    tag: `push-test-${crypto.randomUUID()}`,
+  });
+  let sent = 0;
+  let failed = false;
+  for (const subscription of subscriptions) {
+    try {
+      await webpush.sendNotification({
+        endpoint: subscription.endpoint,
+        keys: { p256dh: subscription.p256dh, auth: subscription.auth },
+      }, payload);
+      sent += 1;
+    } catch (cause) {
+      const error = cause as { statusCode?: number; message?: string };
+      if (error.statusCode === 404 || error.statusCode === 410) {
+        const { error: deleteError } = await service
+          .from("admin_push_subscriptions")
+          .delete()
+          .eq("id", subscription.id);
+        if (deleteError) console.error("Could not remove an expired test-push subscription.", deleteError.message);
+      }
+      console.error("Test push delivery failed.", subscription.id, error.statusCode, error.message);
+      failed = true;
+    }
+  }
+  if (failed) {
+    return json({ error: `Test push delivery failed for one or more devices (${sent} sent).` }, 502);
+  }
+  return json({ sent });
+}
 
 async function readSettings(role: "owner" | "partner") {
   const [
