@@ -56,6 +56,9 @@ export type ProductRow = {
   is_available: boolean;
   stock_quantity: number;
   inventory_tracked: boolean;
+  inventory_unit: string;
+  purchase_unit: string;
+  low_stock_threshold: number;
   created_at: string;
   updated_at: string;
 };
@@ -69,9 +72,17 @@ export type InventoryProductCostRow = {
 export type InventoryPurchaseRow = {
   id: string;
   product_id: string;
-  quantity: number;
-  unit_cost: number;
+  pack_count: number | null;
+  purchase_unit: string;
+  quantity: number | null;
+  unit_cost: number | null;
+  total_cost: number;
+  remaining_quantity: number;
+  remaining_cost: number;
+  purchase_date: string;
   supplier: string;
+  notes: string;
+  counted_at: string | null;
   created_by: string | null;
   created_at: string;
 };
@@ -83,6 +94,7 @@ export type InventorySaleRow = {
   customer_name: string;
   status: "pending" | "completed" | "cancelled";
   created_at: string;
+  completed_at: string | null;
   cancelled_at: string | null;
 };
 
@@ -92,11 +104,55 @@ export type InventorySaleItemRow = {
   order_item_id: string | null;
   product_id: string | null;
   product_name: string;
+  inventory_unit: string;
   quantity: number;
   unit_price: number;
   unit_cost: number | null;
+  cost_total: number | null;
   line_total: number;
   stock_decremented: boolean;
+  created_at: string;
+};
+
+export type InventoryAdjustmentRow = {
+  id: string;
+  product_id: string;
+  quantity: number;
+  reason: "damaged" | "spoiled" | "missing" | "other";
+  notes: string;
+  cost_total: number;
+  created_by: string | null;
+  created_at: string;
+};
+
+export type InventoryMovementRow = {
+  id: string;
+  product_id: string;
+  movement_type: "purchase" | "sale" | "sale_cancelled" | "adjustment";
+  quantity_delta: number;
+  purchase_id: string | null;
+  sale_item_id: string | null;
+  adjustment_id: string | null;
+  inventory_unit: string;
+  note: string;
+  cost_amount: number;
+  created_by: string | null;
+  created_at: string;
+};
+
+export type InventorySaleCostAllocationRow = {
+  sale_item_id: string;
+  purchase_id: string;
+  quantity: number;
+  cost_amount: number;
+  created_at: string;
+};
+
+export type InventoryAdjustmentCostAllocationRow = {
+  adjustment_id: string;
+  purchase_id: string;
+  quantity: number;
+  cost_amount: number;
   created_at: string;
 };
 
@@ -207,6 +263,10 @@ export type Database = {
       inventory_purchases: Table<InventoryPurchaseRow>;
       inventory_sales: Table<InventorySaleRow>;
       inventory_sale_items: Table<InventorySaleItemRow>;
+      inventory_sale_cost_allocations: Table<InventorySaleCostAllocationRow>;
+      inventory_adjustments: Table<InventoryAdjustmentRow>;
+      inventory_adjustment_cost_allocations: Table<InventoryAdjustmentCostAllocationRow>;
+      inventory_movements: Table<InventoryMovementRow>;
       addon_options: Table<AddonOptionRow>;
       product_addons: Table<{
         product_id: string;
@@ -285,18 +345,38 @@ export type Database = {
       record_inventory_purchase: {
         Args: {
           p_product_id: string;
-          p_quantity: number;
-          p_unit_cost: number;
+          p_total_cost: number;
+          p_actual_quantity?: number | null;
+          p_pack_count?: number | null;
+          p_purchase_date?: string;
+          p_purchase_unit?: string | null;
           p_supplier?: string;
+          p_notes?: string;
         };
         Returns: InventoryPurchaseRow;
       };
+      count_inventory_purchase: {
+        Args: { p_purchase_id: string; p_actual_quantity: number };
+        Returns: InventoryPurchaseRow;
+      };
+      record_inventory_adjustment: {
+        Args: {
+          p_product_id: string;
+          p_quantity: number;
+          p_reason: string;
+          p_notes?: string;
+        };
+        Returns: string;
+      };
       record_in_person_sale: {
-        Args: { p_product_id: string; p_quantity: number; p_customer_name?: string };
+        Args: { p_items: Json; p_customer_name?: string };
         Returns: string;
       };
       cancel_in_person_sale: { Args: { p_sale_id: string }; Returns: undefined };
-      admin_inventory_summary: { Args: Record<string, never>; Returns: Json };
+      admin_inventory_summary: {
+        Args: { p_start_date: string; p_end_date: string };
+        Returns: Json;
+      };
       claim_order_notification_delivery: {
         Args: { p_order_id: string; p_channel: string; p_recipient_key: string };
         Returns: boolean;

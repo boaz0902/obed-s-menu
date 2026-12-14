@@ -10,6 +10,7 @@ import type {
   BusinessSettingsRow,
   AddonOptionRow,
   CategoryRow,
+  InventoryMovementRow,
   InventoryPurchaseRow,
   InventorySaleItemRow,
   InventorySaleRow,
@@ -17,8 +18,8 @@ import type {
   OrderItemRow,
   OrderRow,
   OrderStatus,
-  PromotionRow,
   ProductRow,
+  PromotionRow,
 } from "./database.types";
 import { getSupabaseClient } from "./supabase";
 
@@ -52,20 +53,42 @@ export type OrderSummary = {
 };
 
 export type CreatedOrder = OrderSummary & { trackingToken: string };
-export type AdminProduct = ProductRow & { addon_ids: string[]; average_unit_cost: number };
+export type AdminProduct = ProductRow & {
+  addon_ids: string[];
+  average_unit_cost: number | null;
+  inventory_value: number;
+};
 export type AdminInventorySale = InventorySaleRow & { items: InventorySaleItemRow[] };
+export type InventoryLowStockProduct = Pick<
+  ProductRow,
+  "id" | "name" | "stock_quantity" | "inventory_unit" | "low_stock_threshold"
+>;
 export type AdminInventorySummary = {
   tracked_products: number;
   units_in_stock: number;
+  inventory_value: number;
   completed_sales: number;
   tracked_cost_of_goods: number;
   gross_profit: number;
   purchase_spend: number;
+  products_sold: number;
+  uncounted_purchases: number;
+  low_stock_products: InventoryLowStockProduct[];
   pending_online_orders: number;
 };
 export type ProductInput = Pick<
   ProductRow,
-  "category_id" | "name" | "description" | "price" | "image_url" | "badge" | "is_active" | "is_available"
+  | "category_id"
+  | "name"
+  | "description"
+  | "price"
+  | "image_url"
+  | "badge"
+  | "is_active"
+  | "is_available"
+  | "inventory_unit"
+  | "purchase_unit"
+  | "low_stock_threshold"
 > & { id?: string; slug?: string; addon_ids?: string[] };
 export type AddonOptionInput = Pick<AddonOptionRow, "name" | "price" | "is_active"> & { id?: string };
 export type PromotionInput = Pick<
@@ -127,7 +150,7 @@ export async function fetchCatalog(): Promise<Catalog> {
       .order("sort_order"),
     client
       .from("products")
-      .select("id, category_id, name, description, price, image_url, badge, sort_order, is_available, inventory_tracked, stock_quantity")
+      .select("id, category_id, name, description, price, image_url, badge, sort_order, is_available, inventory_tracked, stock_quantity, inventory_unit")
       .eq("is_active", true)
       .order("sort_order"),
     client
@@ -181,6 +204,7 @@ export async function fetchCatalog(): Promise<Catalog> {
     | "is_available"
     | "inventory_tracked"
     | "stock_quantity"
+    | "inventory_unit"
   >[]).flatMap((product) => {
     const category = categoryById.get(product.category_id);
     if (!category) return [];
@@ -194,6 +218,7 @@ export async function fetchCatalog(): Promise<Catalog> {
       isAvailable: product.is_available && (!product.inventory_tracked || product.stock_quantity > 0),
       inventoryTracked: product.inventory_tracked,
       stockQuantity: product.stock_quantity,
+      inventoryUnit: product.inventory_unit,
       ...(addonsByProduct.has(product.id) ? { addons: addonsByProduct.get(product.id) } : {}),
       ...(product.badge ? { badge: product.badge } : {}),
     }];
@@ -221,12 +246,14 @@ export async function fetchAdminProducts(): Promise<AdminProduct[]> {
     .order("sort_order")
     .order("name");
   if (error) throw new Error(error.message);
-  const [addonResult, costResult] = await Promise.all([
+  const [addonResult, costResult, lotValueResult] = await Promise.all([
     client.from("product_addons").select("product_id, addon_id"),
     client.from("inventory_product_costs").select("product_id, average_unit_cost"),
+    client.from("inventory_purchases").select("product_id, remaining_cost"),
   ]);
   if (addonResult.error) throw new Error(addonResult.error.message);
   if (costResult.error) throw new Error(costResult.error.message);
+  if (lotValueResult.error) throw new Error(lotValueResult.error.message);
   const addonIdsByProduct = new Map<string, string[]>();
   for (const link of addonResult.data) {
     const current = addonIdsByProduct.get(link.product_id) ?? [];
@@ -236,82 +263,194 @@ export async function fetchAdminProducts(): Promise<AdminProduct[]> {
   const averageCostByProduct = new Map(
     costResult.data.map((cost) => [cost.product_id, cost.average_unit_cost]),
   );
+  const inventoryValueByProduct = new Map<string, number>();
+  for (const purchase of lotValueResult.data) {
+    inventoryValueByProduct.set(
+      purchase.product_id,
+      (inventoryValueByProduct.get(purchase.product_id) ?? 0) + purchase.remaining_cost,
+    );
+  }
   return data.map((product) => ({
     ...product,
     addon_ids: addonIdsByProduct.get(product.id) ?? [],
-    average_unit_cost: averageCostByProduct.get(product.id) ?? 0,
+    average_unit_cost: averageCostByProduct.get(product.id) ?? null,
+    inventory_value: inventoryValueByProduct.get(product.id) ?? 0,
   }));
 }
 
-export async function fetchInventoryHistory(limit = 100): Promise<{
+export async function fetchInventoryHistory(input: {
+  startDate: string;
+  endDate: string;
+}): Promise<{
   purchases: InventoryPurchaseRow[];
   sales: AdminInventorySale[];
+  movements: InventoryMovementRow[];
 }> {
   const client = getSupabaseClient();
-  const [purchaseResult, salesResult] = await Promise.all([
-    client.from("inventory_purchases").select("*").order("created_at", { ascending: false }).limit(limit),
-    client.from("inventory_sales").select("*").order("created_at", { ascending: false }).limit(limit),
+  const startAt = manilaDateBoundary(input.startDate);
+  const endAt = manilaDateBoundary(addCalendarDays(input.endDate, 1));
+  const [purchases, sales, movements] = await Promise.all([
+    fetchAllPages(async (from, to) => {
+      const { data, error } = await client
+        .from("inventory_purchases")
+        .select("*")
+        .or(`and(purchase_date.gte.${input.startDate},purchase_date.lte.${input.endDate}),quantity.is.null`)
+        .order("purchase_date", { ascending: false })
+        .order("created_at", { ascending: false })
+        .range(from, to);
+      if (error) throw new Error(error.message);
+      return data;
+    }),
+    fetchAllPages(async (from, to) => {
+      const { data, error } = await client
+        .from("inventory_sales")
+        .select("*")
+        .or(`and(status.eq.completed,completed_at.gte.${startAt},completed_at.lt.${endAt}),and(status.neq.completed,created_at.gte.${startAt},created_at.lt.${endAt})`)
+        .order("created_at", { ascending: false })
+        .range(from, to);
+      if (error) throw new Error(error.message);
+      return data;
+    }),
+    fetchAllPages(async (from, to) => {
+      const { data, error } = await client
+        .from("inventory_movements")
+        .select("*")
+        .gte("created_at", startAt)
+        .lt("created_at", endAt)
+        .order("created_at", { ascending: false })
+        .range(from, to);
+      if (error) throw new Error(error.message);
+      return data;
+    }),
   ]);
-  if (purchaseResult.error) throw new Error(purchaseResult.error.message);
-  if (salesResult.error) throw new Error(salesResult.error.message);
-  if (!salesResult.data.length) return { purchases: purchaseResult.data, sales: [] };
+  if (!sales.length) return { purchases, sales: [], movements };
 
-  const { data: items, error: itemsError } = await client
-    .from("inventory_sale_items")
-    .select("*")
-    .in("sale_id", salesResult.data.map((sale) => sale.id));
-  if (itemsError) throw new Error(itemsError.message);
+  const saleItems: InventorySaleItemRow[] = [];
+  for (let offset = 0; offset < sales.length; offset += 500) {
+    const saleIds = sales.slice(offset, offset + 500).map((sale) => sale.id);
+    const items = await fetchAllPages(async (from, to) => {
+      const { data, error } = await client
+        .from("inventory_sale_items")
+        .select("*")
+        .in("sale_id", saleIds)
+        .order("created_at")
+        .range(from, to);
+      if (error) throw new Error(error.message);
+      return data;
+    });
+    saleItems.push(...items);
+  }
   const itemsBySale = new Map<string, InventorySaleItemRow[]>();
-  for (const item of items) {
+  for (const item of saleItems) {
     const current = itemsBySale.get(item.sale_id) ?? [];
     current.push(item);
     itemsBySale.set(item.sale_id, current);
   }
   return {
-    purchases: purchaseResult.data,
-    sales: salesResult.data.map((sale) => ({ ...sale, items: itemsBySale.get(sale.id) ?? [] })),
+    purchases,
+    sales: sales.map((sale) => ({ ...sale, items: itemsBySale.get(sale.id) ?? [] })),
+    movements,
   };
 }
 
-export async function fetchAdminInventorySummary(): Promise<AdminInventorySummary> {
-  const { data, error } = await getSupabaseClient().rpc("admin_inventory_summary");
+export async function fetchAdminInventorySummary(
+  startDate: string,
+  endDate: string,
+): Promise<AdminInventorySummary> {
+  const { data, error } = await getSupabaseClient().rpc("admin_inventory_summary", {
+    p_start_date: startDate,
+    p_end_date: endDate,
+  });
   if (error) throw new Error(error.message);
   if (!isRecord(data)) throw new Error("The server returned an invalid inventory summary.");
+  const lowStock = data.low_stock_products;
+  if (!Array.isArray(lowStock)) throw new Error("The server returned an invalid low-stock list.");
   return {
     tracked_products: readNumber(data, "tracked_products"),
     units_in_stock: readNumber(data, "units_in_stock"),
+    inventory_value: readNumber(data, "inventory_value"),
     completed_sales: readNumber(data, "completed_sales"),
     tracked_cost_of_goods: readNumber(data, "tracked_cost_of_goods"),
     gross_profit: readNumber(data, "gross_profit"),
     purchase_spend: readNumber(data, "purchase_spend"),
+    products_sold: readNumber(data, "products_sold"),
+    uncounted_purchases: readNumber(data, "uncounted_purchases"),
+    low_stock_products: lowStock.map((entry) => {
+      if (!isRecord(entry)) throw new Error("The server returned an invalid low-stock product.");
+      return {
+        id: readString(entry, "id"),
+        name: readString(entry, "name"),
+        stock_quantity: readNumber(entry, "stock_quantity"),
+        inventory_unit: readString(entry, "inventory_unit"),
+        low_stock_threshold: readNumber(entry, "low_stock_threshold"),
+      };
+    }),
     pending_online_orders: readNumber(data, "pending_online_orders"),
   };
 }
 
 export async function recordInventoryPurchase(input: {
   productId: string;
-  quantity: number;
-  unitCost: number;
+  packCount: number | null;
+  purchaseUnit: string;
+  totalCost: number;
+  actualQuantity: number | null;
+  purchaseDate: string;
   supplier: string;
+  notes: string;
 }): Promise<InventoryPurchaseRow> {
   const { data, error } = await getSupabaseClient().rpc("record_inventory_purchase", {
     p_product_id: input.productId,
-    p_quantity: input.quantity,
-    p_unit_cost: input.unitCost,
+    p_pack_count: input.packCount,
+    p_purchase_unit: input.purchaseUnit,
+    p_total_cost: input.totalCost,
+    p_actual_quantity: input.actualQuantity,
+    p_purchase_date: input.purchaseDate,
     p_supplier: input.supplier,
+    p_notes: input.notes,
   });
   if (error) throw new Error(error.message);
   return data;
 }
 
-export async function recordInPersonSale(input: {
+export async function countInventoryPurchase(input: {
+  purchaseId: string;
+  actualQuantity: number;
+}): Promise<InventoryPurchaseRow> {
+  const { data, error } = await getSupabaseClient().rpc("count_inventory_purchase", {
+    p_purchase_id: input.purchaseId,
+    p_actual_quantity: input.actualQuantity,
+  });
+  if (error) throw new Error(error.message);
+  return data;
+}
+
+export async function recordInventoryAdjustment(input: {
   productId: string;
   quantity: number;
+  reason: "damaged" | "spoiled" | "missing" | "other";
+  notes: string;
+}): Promise<string> {
+  const { data, error } = await getSupabaseClient().rpc("record_inventory_adjustment", {
+    p_product_id: input.productId,
+    p_quantity: input.quantity,
+    p_reason: input.reason,
+    p_notes: input.notes,
+  });
+  if (error) throw new Error(error.message);
+  if (typeof data !== "string") throw new Error("The server returned an invalid stock adjustment.");
+  return data;
+}
+
+export async function recordInPersonSale(input: {
+  items: { productId: string; quantity: number }[];
   customerName: string;
 }): Promise<void> {
   const { error } = await getSupabaseClient().rpc("record_in_person_sale", {
-    p_product_id: input.productId,
-    p_quantity: input.quantity,
+    p_items: input.items.map((item) => ({
+      product_id: item.productId,
+      quantity: item.quantity,
+    })),
     p_customer_name: input.customerName,
   });
   if (error) throw new Error(error.message);
@@ -335,6 +474,9 @@ export async function saveAdminProduct(input: ProductInput): Promise<AdminProduc
     badge: input.badge?.trim() || null,
     is_active: input.is_active,
     is_available: input.is_available,
+    inventory_unit: input.inventory_unit.trim(),
+    purchase_unit: input.purchase_unit.trim(),
+    low_stock_threshold: input.low_stock_threshold,
   };
   const result = input.id
     ? await client.from("products").update(values).eq("id", input.id).select("*").single()
@@ -345,16 +487,24 @@ export async function saveAdminProduct(input: ProductInput): Promise<AdminProduc
     p_addon_ids: input.addon_ids ?? [],
   });
   if (addonsError) throw new Error(addonsError.message);
-  const { data: cost, error: costError } = await client
-    .from("inventory_product_costs")
-    .select("average_unit_cost")
-    .eq("product_id", result.data.id)
-    .maybeSingle();
-  if (costError) throw new Error(costError.message);
+  const [costResult, lotsResult] = await Promise.all([
+    client
+      .from("inventory_product_costs")
+      .select("average_unit_cost")
+      .eq("product_id", result.data.id)
+      .maybeSingle(),
+    client
+      .from("inventory_purchases")
+      .select("remaining_cost")
+      .eq("product_id", result.data.id),
+  ]);
+  if (costResult.error) throw new Error(costResult.error.message);
+  if (lotsResult.error) throw new Error(lotsResult.error.message);
   return {
     ...result.data,
     addon_ids: input.addon_ids ?? [],
-    average_unit_cost: cost?.average_unit_cost ?? 0,
+    average_unit_cost: costResult.data?.average_unit_cost ?? null,
+    inventory_value: lotsResult.data.reduce((total, lot) => total + lot.remaining_cost, 0),
   };
 }
 
@@ -696,6 +846,29 @@ function parseOrderSummary(value: unknown, includeToken: boolean): OrderSummary 
   };
   if (!includeToken) return summary;
   return { ...summary, trackingToken: readString(value, "tracking_token") };
+}
+
+async function fetchAllPages<T>(loadPage: (start: number, end: number) => Promise<T[]>): Promise<T[]> {
+  const rows: T[] = [];
+  const pageSize = 500;
+  for (let offset = 0; ; offset += pageSize) {
+    const page = await loadPage(offset, offset + pageSize - 1);
+    rows.push(...page);
+    if (page.length < pageSize) return rows;
+  }
+}
+
+function addCalendarDays(value: string, days: number): string {
+  const date = new Date(`${value}T00:00:00Z`);
+  if (Number.isNaN(date.getTime())) throw new Error("Choose a valid inventory date range.");
+  date.setUTCDate(date.getUTCDate() + days);
+  return date.toISOString().slice(0, 10);
+}
+
+function manilaDateBoundary(value: string): string {
+  const date = new Date(`${value}T00:00:00+08:00`);
+  if (Number.isNaN(date.getTime())) throw new Error("Choose a valid inventory date range.");
+  return date.toISOString();
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

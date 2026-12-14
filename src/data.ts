@@ -8,6 +8,7 @@ export type Product = {
   isAvailable: boolean;
   inventoryTracked?: boolean;
   stockQuantity?: number;
+  inventoryUnit?: string;
   badge?: string;
   addons?: ProductAddon[];
 };
