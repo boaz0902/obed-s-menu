@@ -787,6 +787,7 @@ h1 em, h2 em { color: var(--gold-light); font-weight: 500; }
 .inventory-stats { grid-template-columns: repeat(5, minmax(0, 1fr)); }
 .inventory-stats .stat-card { min-width: 0; }
 .inventory-actions-grid, .inventory-history-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; margin: 14px 0; }
+.inventory-purchase-grid { grid-template-columns: minmax(0, 1fr); }
 .inventory-form { display: flex; flex-direction: column; align-items: stretch; gap: 12px; }
 .inventory-form .panel-title { padding-bottom: 13px; }
 .inventory-form > label, .inventory-input-row label { min-width: 0; display: flex; flex-direction: column; gap: 6px; color: #77746a; font-size: 8px; }
@@ -857,6 +858,10 @@ h1 em, h2 em { color: var(--gold-light); font-weight: 500; }
 .quick-sale-summary h4 { margin: 0; color: #4f4d43; font-size: 14px; font-weight: 600; }
 .quick-sale-line { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 8px 0; border-bottom: 1px solid #efede6; }
 .quick-sale-line > div:first-child { display: flex; flex-direction: column; gap: 4px; }
+.quick-sale-presets { max-width: 240px; min-width: 0; display: flex; gap: 5px; overflow-x: auto; padding: 2px 0 5px; }
+.quick-sale-presets button { min-width: 42px; min-height: 40px; padding: 0 8px; border: 1px solid #e5e2d9; color: #6d624e; background: #fffefa; font-size: 12px; touch-action: manipulation; }
+.quick-sale-presets button.active { border-color: #b39359; color: #5e4d30; background: #f5efe2; }
+.quick-sale-presets button:disabled { opacity: .45; }
 .quick-sale-line b { color: #57554c; font-size: 13px; }
 .quick-sale-line small { color: #898478; font-size: 12px; }
 .quick-sale-quantity { display: flex; align-items: center; gap: 6px; }
@@ -866,6 +871,7 @@ h1 em, h2 em { color: var(--gold-light); font-weight: 500; }
 .quick-sale-total { display: flex; justify-content: space-between; align-items: center; padding-top: 4px; color: #5b584e; font-size: 14px; }
 .quick-sale-total strong { color: #6b5636; font-size: 20px; }
 .quick-sale-complete { width: 100%; }
+.quick-sale-customer { display: flex; flex-direction: column; gap: 6px; color: #77746a; font-size: 12px; }
 .inventory-adjustment-form { padding: 16px; }
 .inventory-adjustment-fields { display: grid; grid-template-columns: 1.5fr .8fr 1fr 1.5fr auto; align-items: end; gap: 10px; }
 .inventory-adjustment-fields label { min-width: 0; display: flex; flex-direction: column; gap: 6px; color: #77746a; }

@@ -23,6 +23,7 @@ import {
   RotateCcw,
   ShoppingBag,
   ShoppingCart,
+  Store,
   Smartphone,
   Sparkles,
   Tag,
@@ -45,6 +46,7 @@ import {
 import { formatPrice, type Product, type ProductAddon } from "./data";
 import { LocationPicker } from "./LocationPicker";
 import { InventoryManagementPage } from "./InventoryManagementPage";
+import { QuickSalesPage } from "./QuickSalesPage";
 import { dedupeNotifications } from "./notifications";
 import {
   fetchAdminOrders,
@@ -105,7 +107,7 @@ import {
 import type { Session } from "@supabase/supabase-js";
 
 type CartLine = CartItem;
-type AdminPage = "Dashboard" | "Orders" | "Products" | "Inventory" | "Promotions" | "Settings";
+type AdminPage = "Dashboard" | "Orders" | "Products" | "Quick Sales" | "Inventory" | "Promotions" | "Settings";
 
 type InstallPromptEvent = Event & {
   prompt: () => Promise<void>;
@@ -1602,6 +1604,7 @@ const adminLinks: { page: AdminPage; path: string }[] = [
   { page: "Dashboard", path: "/admin" },
   { page: "Orders", path: "/admin/orders" },
   { page: "Products", path: "/admin/products" },
+  { page: "Quick Sales", path: "/admin/quick-sales" },
   { page: "Inventory", path: "/admin/inventory" },
   { page: "Promotions", path: "/admin/promotions" },
   { page: "Settings", path: "/admin/settings" },
@@ -1861,6 +1864,7 @@ function AdminLayout({ role, email }: { role: "owner" | "partner"; email: string
               {page === "Dashboard" && <AdminDashboard products={catalog.products} ordering={ordering} />}
               {page === "Orders" && <AdminOrders />}
               {page === "Products" && <AdminProducts categories={catalog.categories} onCatalogChange={refreshCatalog} />}
+              {page === "Quick Sales" && <QuickSalesPage onCatalogChange={refreshCatalog} />}
               {page === "Inventory" && <AdminInventory onCatalogChange={refreshCatalog} />}
               {page === "Promotions" && <AdminPromotions onPromotionsChange={refreshPromotions} />}
               {page === "Settings" && <AdminSettings settings={settings} onSave={saveSettings} canConfigureFreeDeliveryThreshold={role === "owner"} role={role} />}
@@ -1876,6 +1880,7 @@ function adminIcon(label: AdminPage) {
   const iconProps = { size: 17, strokeWidth: 1.6 };
   if (label === "Orders") return <ShoppingBag {...iconProps} />;
   if (label === "Products") return <ShoppingCart {...iconProps} />;
+  if (label === "Quick Sales") return <Store {...iconProps} />;
   if (label === "Inventory") return <Archive {...iconProps} />;
   if (label === "Promotions") return <Sparkles {...iconProps} />;
   if (label === "Settings") return <Clock3 {...iconProps} />;

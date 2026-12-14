@@ -24,17 +24,17 @@ describe("inventory reporting dates", () => {
 
 describe("quick-sale cart", () => {
   it("supports custom multi-product quantities and computes their subtotal", () => {
-    const lines = setQuickSaleQuantity([], "siomai", 25, 50);
+    const lines = setQuickSaleQuantity([], "siomai", 45, 50);
     const updated = setQuickSaleQuantity(lines, "fries", 2, 8);
 
     expect(updated).toEqual([
-      { productId: "siomai", quantity: 25 },
+      { productId: "siomai", quantity: 45 },
       { productId: "fries", quantity: 2 },
     ]);
     expect(calculateQuickSaleSubtotal(updated, new Map([
       ["siomai", 5],
       ["fries", 50],
-    ]))).toBe(225);
+    ]))).toBe(325);
   });
 
   it("removes a zero-quantity line and refuses non-whole or oversold quantities", () => {

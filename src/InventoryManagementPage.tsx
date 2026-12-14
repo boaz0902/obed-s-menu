@@ -1,13 +1,12 @@
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
 import { Link } from "react-router-dom";
-import { ArrowRight, Minus, Plus } from "lucide-react";
+import { ArrowRight } from "lucide-react";
 import {
   cancelInPersonSale,
   countInventoryPurchase,
   fetchAdminInventorySummary,
   fetchAdminProducts,
   fetchInventoryHistory,
-  recordInPersonSale,
   recordInventoryAdjustment,
   recordInventoryPurchase,
   type AdminInventorySale,
@@ -17,13 +16,7 @@ import {
 import type { InventoryMovementRow, InventoryPurchaseRow } from "./backend/database.types";
 import { getSupabaseClient } from "./backend/supabase";
 import { getManilaDateTime } from "./ordering";
-import {
-  calculateQuickSaleSubtotal,
-  getInventoryDateRange,
-  setQuickSaleQuantity,
-  type InventoryDatePreset,
-  type QuickSaleLine,
-} from "./inventory";
+import { getInventoryDateRange, type InventoryDatePreset } from "./inventory";
 
 export function InventoryManagementPage({ onCatalogChange }: { onCatalogChange: () => Promise<void> }) {
   const [products, setProducts] = useState<AdminProduct[]>([]);
@@ -40,9 +33,6 @@ export function InventoryManagementPage({ onCatalogChange }: { onCatalogChange: 
   const [purchaseNotes, setPurchaseNotes] = useState("");
   const [countingPurchaseId, setCountingPurchaseId] = useState("");
   const [countedQuantity, setCountedQuantity] = useState("");
-  const [quickSaleLines, setQuickSaleLines] = useState<QuickSaleLine[]>([]);
-  const [quickSaleQuantityDrafts, setQuickSaleQuantityDrafts] = useState<Record<string, string>>({});
-  const [customerName, setCustomerName] = useState("");
   const [adjustmentProductId, setAdjustmentProductId] = useState("");
   const [adjustmentQuantity, setAdjustmentQuantity] = useState("1");
   const [adjustmentReason, setAdjustmentReason] = useState<"damaged" | "spoiled" | "missing" | "other">("damaged");
@@ -197,74 +187,6 @@ export function InventoryManagementPage({ onCatalogChange }: { onCatalogChange: 
     }
   }
 
-  function updateQuickSaleQuantity(productId: string, quantity: number) {
-    const product = products.find((item) => item.id === productId);
-    if (!product) {
-      setError("The selected product is no longer available.");
-      return;
-    }
-    try {
-      setQuickSaleLines(setQuickSaleQuantity(quickSaleLines, productId, quantity, product.stock_quantity));
-      setQuickSaleQuantityDrafts((current) => {
-        const next = { ...current };
-        delete next[productId];
-        return next;
-      });
-      setError("");
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "Could not update the quick sale.");
-    }
-  }
-
-  function commitQuickSaleQuantity(productId: string) {
-    const draft = quickSaleQuantityDrafts[productId];
-    if (draft === undefined) return;
-    const quantity = Number(draft);
-    if (!Number.isSafeInteger(quantity) || quantity < 1) {
-      setError("Enter a whole-number quantity of at least one, or remove the product with the minus button.");
-      return;
-    }
-    updateQuickSaleQuantity(productId, quantity);
-  }
-
-  async function saveQuickSale(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    if (!quickSaleLines.length) {
-      setError("Tap products to add them to the sale.");
-      return;
-    }
-    let lines: QuickSaleLine[];
-    try {
-      lines = quickSaleLines.map((line) => {
-        const product = products.find((item) => item.id === line.productId);
-        if (!product) throw new Error("A product in this sale is no longer available.");
-        const draft = quickSaleQuantityDrafts[line.productId];
-        const quantity = draft === undefined ? line.quantity : Number(draft);
-        const updated = setQuickSaleQuantity([], line.productId, quantity, product.stock_quantity)[0];
-        if (!updated) throw new Error("Enter a positive quantity for every product.");
-        return updated;
-      });
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "Check the sale quantities and try again.");
-      return;
-    }
-    setSaving(true);
-    setError("");
-    setNotice("");
-    try {
-      await recordInPersonSale({ items: lines, customerName: customerName.trim() });
-      setQuickSaleLines([]);
-      setQuickSaleQuantityDrafts({});
-      setCustomerName("");
-      setNotice("Walk-in sale completed and stock deducted.");
-      await Promise.all([refreshInventory(), onCatalogChange()]);
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "Could not complete the walk-in sale.");
-    } finally {
-      setSaving(false);
-    }
-  }
-
   async function saveAdjustment(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const quantity = Number(adjustmentQuantity);
@@ -311,9 +233,6 @@ export function InventoryManagementPage({ onCatalogChange }: { onCatalogChange: 
 
   const productNames = new Map(products.map((product) => [product.id, product.name]));
   const trackedProducts = products.filter((product) => product.inventory_tracked);
-  const availableForSale = trackedProducts.filter((product) => product.stock_quantity > 0);
-  const productPrices = new Map(products.map((product) => [product.id, product.price]));
-  const quickSaleSubtotal = calculateQuickSaleSubtotal(quickSaleLines, productPrices);
   const selectedPurchase = purchases.find((purchase) => purchase.id === countingPurchaseId);
   const validDateRange = dateRange !== null;
 
@@ -364,7 +283,7 @@ export function InventoryManagementPage({ onCatalogChange }: { onCatalogChange: 
             </section>
           )}
 
-          <div className="inventory-actions-grid">
+          <div className="inventory-actions-grid inventory-purchase-grid">
             <form className="admin-panel inventory-form" onSubmit={(event) => void savePurchase(event)}>
               <div className="panel-title"><div><span className="eyebrow">RESTOCK</span><h3>Record a purchase</h3><small>Count now or record it as uncounted.</small></div></div>
               <label>Product<select required value={purchaseProductId} onChange={(event) => setPurchaseProductId(event.target.value)}><option value="">Choose product</option>{products.map((product) => <option value={product.id} key={product.id}>{product.name}</option>)}</select></label>
@@ -381,44 +300,6 @@ export function InventoryManagementPage({ onCatalogChange }: { onCatalogChange: 
               <button className="admin-action-button accept inventory-touch-button" type="submit" disabled={saving || !purchaseProductId}>{saving ? "Saving…" : purchaseActualQuantity === "" ? "Record purchase as uncounted" : "Record purchase and add stock"}</button>
             </form>
 
-            <form className="admin-panel inventory-form quick-sale-form" onSubmit={(event) => void saveQuickSale(event)}>
-              <div className="panel-title"><div><span className="eyebrow">WALK-IN POS</span><h3>Quick sale</h3><small>Tap products, set quantities, then complete the sale.</small></div></div>
-              <div className="quick-sale-products" aria-label="Available products for walk-in sale">
-                {availableForSale.length === 0
-                  ? <p className="admin-list-note">Count a purchase before recording a sale.</p>
-                  : availableForSale.map((product) => {
-                    const quantity = quickSaleLines.find((line) => line.productId === product.id)?.quantity ?? 0;
-                    return (
-                      <button className={`quick-sale-product${quantity ? " selected" : ""}`} type="button" key={product.id} onClick={() => updateQuickSaleQuantity(product.id, quantity + 1)} disabled={saving || quantity >= product.stock_quantity}>
-                        <b>{product.name}</b><span>{formatInventoryMoney(product.price)} / {product.inventory_unit}</span><small>{product.stock_quantity} {product.inventory_unit} available</small>
-                        {quantity > 0 && <i>{quantity} in order</i>}
-                      </button>
-                    );
-                  })}
-              </div>
-              {quickSaleLines.length > 0 && (
-                <div className="quick-sale-summary">
-                  <h4>Review order</h4>
-                  {quickSaleLines.map((line) => {
-                    const product = products.find((item) => item.id === line.productId);
-                    if (!product) return null;
-                    return (
-                      <div className="quick-sale-line" key={line.productId}>
-                        <div><b>{product.name}</b><small>{formatInventoryMoney(product.price)} × {line.quantity} {product.inventory_unit} = {formatInventoryMoney(product.price * line.quantity)}</small></div>
-                        <div className="quick-sale-quantity">
-                          <button type="button" aria-label={`Decrease ${product.name} quantity`} onClick={() => updateQuickSaleQuantity(product.id, line.quantity - 1)} disabled={saving}><Minus size={16} /></button>
-                          <input aria-label={`${product.name} quantity`} type="number" min="1" max={product.stock_quantity} step="1" value={quickSaleQuantityDrafts[product.id] ?? String(line.quantity)} onChange={(event) => setQuickSaleQuantityDrafts((current) => ({ ...current, [product.id]: event.target.value }))} onBlur={() => commitQuickSaleQuantity(product.id)} />
-                          <button type="button" aria-label={`Increase ${product.name} quantity`} onClick={() => updateQuickSaleQuantity(product.id, line.quantity + 1)} disabled={saving || line.quantity >= product.stock_quantity}><Plus size={16} /></button>
-                        </div>
-                      </div>
-                    );
-                  })}
-                  <label>Customer name <span className="optional">(optional)</span><input maxLength={120} value={customerName} onChange={(event) => setCustomerName(event.target.value)} /></label>
-                  <div className="quick-sale-total"><span>Subtotal / total</span><strong>{formatInventoryMoney(quickSaleSubtotal)}</strong></div>
-                  <button className="admin-action-button accept inventory-touch-button quick-sale-complete" type="submit" disabled={saving}>{saving ? "Saving sale…" : "Complete sale"}</button>
-                </div>
-              )}
-            </form>
           </div>
 
           <form className="admin-panel inventory-adjustment-form inventory-form" onSubmit={(event) => void saveAdjustment(event)}>
