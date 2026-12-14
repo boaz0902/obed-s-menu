@@ -54,8 +54,50 @@ export type ProductRow = {
   sort_order: number;
   is_active: boolean;
   is_available: boolean;
+  stock_quantity: number;
+  inventory_tracked: boolean;
   created_at: string;
   updated_at: string;
+};
+
+export type InventoryProductCostRow = {
+  product_id: string;
+  average_unit_cost: number;
+  updated_at: string;
+};
+
+export type InventoryPurchaseRow = {
+  id: string;
+  product_id: string;
+  quantity: number;
+  unit_cost: number;
+  supplier: string;
+  created_by: string | null;
+  created_at: string;
+};
+
+export type InventorySaleRow = {
+  id: string;
+  source: "online" | "in_person";
+  order_id: string | null;
+  customer_name: string;
+  status: "pending" | "completed" | "cancelled";
+  created_at: string;
+  cancelled_at: string | null;
+};
+
+export type InventorySaleItemRow = {
+  id: string;
+  sale_id: string;
+  order_item_id: string | null;
+  product_id: string | null;
+  product_name: string;
+  quantity: number;
+  unit_price: number;
+  unit_cost: number | null;
+  line_total: number;
+  stock_decremented: boolean;
+  created_at: string;
 };
 
 export type AddonOptionRow = {
@@ -161,6 +203,10 @@ export type Database = {
       }>;
       categories: Table<CategoryRow>;
       products: Table<ProductRow>;
+      inventory_product_costs: Table<InventoryProductCostRow>;
+      inventory_purchases: Table<InventoryPurchaseRow>;
+      inventory_sales: Table<InventorySaleRow>;
+      inventory_sale_items: Table<InventorySaleItemRow>;
       addon_options: Table<AddonOptionRow>;
       product_addons: Table<{
         product_id: string;
@@ -236,6 +282,21 @@ export type Database = {
       is_admin: { Args: Record<string, never>; Returns: boolean };
       is_owner: { Args: Record<string, never>; Returns: boolean };
       admin_dashboard_summary: { Args: Record<string, never>; Returns: Json };
+      record_inventory_purchase: {
+        Args: {
+          p_product_id: string;
+          p_quantity: number;
+          p_unit_cost: number;
+          p_supplier?: string;
+        };
+        Returns: InventoryPurchaseRow;
+      };
+      record_in_person_sale: {
+        Args: { p_product_id: string; p_quantity: number; p_customer_name?: string };
+        Returns: string;
+      };
+      cancel_in_person_sale: { Args: { p_sale_id: string }; Returns: undefined };
+      admin_inventory_summary: { Args: Record<string, never>; Returns: Json };
       claim_order_notification_delivery: {
         Args: { p_order_id: string; p_channel: string; p_recipient_key: string };
         Returns: boolean;

@@ -48,9 +48,11 @@ import { dedupeNotifications } from "./notifications";
 import {
   fetchAdminOrders,
   fetchAdminDashboardSummary,
+  fetchAdminInventorySummary,
   fetchAdminAddonOptions,
   fetchAdminNotifications,
   fetchAdminProducts,
+  fetchInventoryHistory,
   fetchAdminPromotions,
   fetchAdminRole,
   invokeAdminNotificationFunction,
@@ -59,20 +61,31 @@ import {
   saveAdminProduct,
   saveAdminAddonOption,
   saveAdminPromotion,
+  cancelInPersonSale,
+  recordInPersonSale,
+  recordInventoryPurchase,
   signInAdmin,
   submitOrder,
   trackOrder,
   updateAdminOrderStatus,
   uploadProductImage,
   type AdminDashboardSummary,
+  type AdminInventorySummary,
   type AdminProduct,
   type AdminOrder,
   type AdminNotification,
+  type AdminInventorySale,
   type NotificationAdminSettings,
   type OrderSummary,
 } from "./backend/api";
 import { useBackend } from "./backend/BackendContext";
-import type { AddonOptionRow, BusinessSettingsRow, OrderStatus, PromotionRow } from "./backend/database.types";
+import type {
+  AddonOptionRow,
+  BusinessSettingsRow,
+  InventoryPurchaseRow,
+  OrderStatus,
+  PromotionRow,
+} from "./backend/database.types";
 import { getSupabaseClient, isSupabaseConfigured } from "./backend/supabase";
 import {
   calculateOrderTotals,
@@ -99,7 +112,7 @@ import {
 import type { Session } from "@supabase/supabase-js";
 
 type CartLine = CartItem;
-type AdminPage = "Dashboard" | "Orders" | "Products" | "Promotions" | "Settings";
+type AdminPage = "Dashboard" | "Orders" | "Products" | "Inventory" | "Promotions" | "Settings";
 
 type InstallPromptEvent = Event & {
   prompt: () => Promise<void>;
@@ -837,7 +850,14 @@ function ProductCard({
         )}
       </div>
       <div className="product-info">
-        <div><span className="product-category">{product.category}</span><h3>{product.name}</h3><p>{product.description}</p></div>
+        <div>
+          <span className="product-category">{product.category}</span>
+          <h3>{product.name}</h3>
+          <p>{product.description}</p>
+          {product.inventoryTracked && product.isAvailable && (
+            <small className="product-stock">{product.stockQuantity} in stock</small>
+          )}
+        </div>
         <strong>{product.addons?.length ? `From ${formatPrice(product.price)}` : formatPrice(product.price)}</strong>
       </div>
     </motion.article>
@@ -1589,6 +1609,7 @@ const adminLinks: { page: AdminPage; path: string }[] = [
   { page: "Dashboard", path: "/admin" },
   { page: "Orders", path: "/admin/orders" },
   { page: "Products", path: "/admin/products" },
+  { page: "Inventory", path: "/admin/inventory" },
   { page: "Promotions", path: "/admin/promotions" },
   { page: "Settings", path: "/admin/settings" },
 ];
@@ -1847,6 +1868,7 @@ function AdminLayout({ role, email }: { role: "owner" | "partner"; email: string
               {page === "Dashboard" && <AdminDashboard products={catalog.products} ordering={ordering} />}
               {page === "Orders" && <AdminOrders />}
               {page === "Products" && <AdminProducts categories={catalog.categories} onCatalogChange={refreshCatalog} />}
+              {page === "Inventory" && <AdminInventory onCatalogChange={refreshCatalog} />}
               {page === "Promotions" && <AdminPromotions onPromotionsChange={refreshPromotions} />}
               {page === "Settings" && <AdminSettings settings={settings} onSave={saveSettings} canConfigureFreeDeliveryThreshold={role === "owner"} role={role} />}
             </motion.div>
@@ -1861,6 +1883,7 @@ function adminIcon(label: AdminPage) {
   const iconProps = { size: 17, strokeWidth: 1.6 };
   if (label === "Orders") return <ShoppingBag {...iconProps} />;
   if (label === "Products") return <ShoppingCart {...iconProps} />;
+  if (label === "Inventory") return <Archive {...iconProps} />;
   if (label === "Promotions") return <Sparkles {...iconProps} />;
   if (label === "Settings") return <Clock3 {...iconProps} />;
   return <span className="dashboard-icon">◫</span>;
@@ -2066,8 +2089,13 @@ function AdminOrders() {
               <div className="admin-order-heading">
                 <div><span className="eyebrow">{order.order_reference}</span><h3>{order.customer_name}</h3><a href={`tel:${order.customer_mobile.replace(/[^\d+]/g, "")}`}>{order.customer_mobile}</a></div>
                 <div className="admin-order-controls">
-                  <select aria-label={`Update status for ${order.order_reference}`} value={order.status} disabled={updatingOrder === order.id} onChange={(event) => void changeStatus(order.id, event.target.value as OrderStatus)}>{orderStatuses.map((status) => <option value={status} key={status}>{formatOrderStatus(status)}</option>)}</select>
+                  <select aria-label={`Update status for ${order.order_reference}`} value={order.status} disabled={updatingOrder === order.id} onChange={(event) => void changeStatus(order.id, event.target.value as OrderStatus)}>{orderStatuses.filter((status) => !["completed", "rejected", "cancelled"].includes(order.status) || status === order.status).map((status) => <option value={status} key={status}>{formatOrderStatus(status)}</option>)}</select>
                   {order.status === "pending" && <div className="order-decision-actions"><button type="button" className="admin-action-button accept" disabled={updatingOrder === order.id} onClick={() => void changeStatus(order.id, "accepted")}><Check size={13} /> Accept</button><button type="button" className="admin-action-button reject" disabled={updatingOrder === order.id} onClick={() => void changeStatus(order.id, "rejected")}><X size={13} /> Reject</button></div>}
+                  {!["completed", "rejected", "cancelled"].includes(order.status) && <button type="button" className="admin-action-button reject" disabled={updatingOrder === order.id} onClick={() => {
+                    if (window.confirm(`Cancel order ${order.order_reference}? Its reserved stock will be returned.`)) {
+                      void changeStatus(order.id, "cancelled");
+                    }
+                  }}><X size={13} /> Cancel order</button>}
                 </div>
               </div>
               <div className="admin-order-meta"><span><CalendarDays size={13} /> {formatDeliveryDate(order.delivery_date)} · {formatDeliveryTime(order.delivery_time, order.slot_interval_minutes)}</span><b>{formatPrice(order.total)} · {order.payment_method}</b></div>
@@ -2346,7 +2374,7 @@ function AdminProducts({
 
   return (
     <section className="admin-panel admin-list-panel">
-      <div className="panel-title"><div><span className="eyebrow">YOUR MENU, YOUR WAY</span><h3>Products</h3></div><button type="button" className="admin-action-button accept" onClick={startNewProduct}><Plus size={14} /> Add product</button></div>
+      <div className="panel-title"><div><span className="eyebrow">YOUR MENU, YOUR WAY</span><h3>Products</h3></div><div className="inventory-panel-actions"><Link className="admin-action-button" to="/admin/inventory">Manage stock</Link><button type="button" className="admin-action-button accept" onClick={startNewProduct}><Plus size={14} /> Add product</button></div></div>
       {error && <p className="form-notice error-notice" role="alert">{error}</p>}
       {draft && (
         <form className="admin-editor-form" onSubmit={(event) => void saveProduct(event)}>
@@ -2391,9 +2419,9 @@ function AdminProducts({
           {products.map((product) => (
             <div className={`admin-product-row ${!product.is_active ? "product-archived" : ""}`} key={product.id}>
               <img src={product.image_url} alt="" />
-              <div><span className="product-category">{categoryNames.get(product.category_id) ?? "Uncategorized"}</span><b>{product.name}</b><small>{product.description}</small></div>
+              <div><span className="product-category">{categoryNames.get(product.category_id) ?? "Uncategorized"}</span><b>{product.name}</b><small>{product.description}</small><small className="admin-stock-note">{product.inventory_tracked ? `Stock · ${product.stock_quantity} units` : "Stock not tracked · add a purchase in Inventory"}</small></div>
               <span>{formatPrice(product.price)}</span>
-              <span className={`availability ${!product.is_available || !product.is_active ? "unavailable" : ""}`}><i />{!product.is_active ? "Archived" : product.is_available ? "Available" : "Sold out"}</span>
+              <span className={`availability ${!product.is_available || !product.is_active || (product.inventory_tracked && product.stock_quantity === 0) ? "unavailable" : ""}`}><i />{!product.is_active ? "Archived" : product.inventory_tracked && product.stock_quantity === 0 ? "Sold out" : product.is_available ? "Available" : "Sold out"}</span>
               <div className="admin-product-actions">
                 <button type="button" aria-label={`Edit ${product.name}`} onClick={() => editProduct(product)}><Pencil size={14} /></button>
                 {product.is_active && <button type="button" aria-label={`Mark ${product.name} ${product.is_available ? "sold out" : "available"}`} onClick={() => void updateProduct(product, { is_available: !product.is_available })}>{product.is_available ? <X size={14} /> : <Check size={14} />}</button>}
@@ -2406,6 +2434,260 @@ function AdminProducts({
       <p className="admin-list-note">Archiving hides a product from the customer menu without removing existing order history.</p>
     </section>
   );
+}
+
+function AdminInventory({ onCatalogChange }: { onCatalogChange: () => Promise<void> }) {
+  const [products, setProducts] = useState<AdminProduct[]>([]);
+  const [purchases, setPurchases] = useState<InventoryPurchaseRow[]>([]);
+  const [sales, setSales] = useState<AdminInventorySale[]>([]);
+  const [summary, setSummary] = useState<AdminInventorySummary | null>(null);
+  const [purchaseProductId, setPurchaseProductId] = useState("");
+  const [purchaseQuantity, setPurchaseQuantity] = useState("1");
+  const [purchaseUnitCost, setPurchaseUnitCost] = useState("");
+  const [supplier, setSupplier] = useState("");
+  const [saleProductId, setSaleProductId] = useState("");
+  const [saleQuantity, setSaleQuantity] = useState("1");
+  const [customerName, setCustomerName] = useState("");
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+
+  const refreshInventory = useCallback(async () => {
+    const [nextProducts, nextSummary, history] = await Promise.all([
+      fetchAdminProducts(),
+      fetchAdminInventorySummary(),
+      fetchInventoryHistory(),
+    ]);
+    setProducts(nextProducts);
+    setSummary(nextSummary);
+    setPurchases(history.purchases);
+    setSales(history.sales);
+    setPurchaseProductId((current) => current || nextProducts[0]?.id || "");
+    setSaleProductId((current) =>
+      current || nextProducts.find((product) => product.inventory_tracked && product.stock_quantity > 0)?.id || "",
+    );
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    const refresh = async () => {
+      try {
+        await refreshInventory();
+        if (active) setError("");
+      } catch (cause) {
+        if (active) setError(cause instanceof Error ? cause.message : "Could not load inventory.");
+      } finally {
+        if (active) setLoading(false);
+      }
+    };
+    void refresh();
+    const client = getSupabaseClient();
+    const channel = client
+      .channel("admin-inventory-updates")
+      .on("postgres_changes", { event: "*", schema: "public", table: "products" }, () => { void refresh(); })
+      .on("postgres_changes", { event: "*", schema: "public", table: "inventory_purchases" }, () => { void refresh(); })
+      .on("postgres_changes", { event: "*", schema: "public", table: "inventory_sales" }, () => { void refresh(); })
+      .subscribe((status, channelError) => {
+        if (active && status === "CHANNEL_ERROR") {
+          setError(channelError?.message ?? "Live inventory updates could not connect.");
+        }
+      });
+    return () => {
+      active = false;
+      void client.removeChannel(channel);
+    };
+  }, [refreshInventory]);
+
+  async function savePurchase(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const quantity = Number(purchaseQuantity);
+    const unitCost = Number(purchaseUnitCost);
+    if (!Number.isSafeInteger(quantity) || quantity < 1 || quantity > 100000) {
+      setError("Enter a whole-number purchase quantity from 1 to 100,000.");
+      return;
+    }
+    if (!Number.isFinite(unitCost) || unitCost < 0 || unitCost > 99999999.99) {
+      setError("Enter a valid unit cost of zero or more.");
+      return;
+    }
+    setSaving(true);
+    setError("");
+    setNotice("");
+    try {
+      await recordInventoryPurchase({
+        productId: purchaseProductId,
+        quantity,
+        unitCost,
+        supplier: supplier.trim(),
+      });
+      setPurchaseQuantity("1");
+      setPurchaseUnitCost("");
+      setSupplier("");
+      setNotice("Stock purchase recorded.");
+      await Promise.all([refreshInventory(), onCatalogChange()]);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Could not record the stock purchase.");
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function saveInPersonSale(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const quantity = Number(saleQuantity);
+    if (!Number.isSafeInteger(quantity) || quantity < 1 || quantity > 99) {
+      setError("Enter a whole-number sale quantity from 1 to 99.");
+      return;
+    }
+    setSaving(true);
+    setError("");
+    setNotice("");
+    try {
+      await recordInPersonSale({
+        productId: saleProductId,
+        quantity,
+        customerName: customerName.trim(),
+      });
+      setSaleQuantity("1");
+      setCustomerName("");
+      setNotice("In-person sale recorded and stock updated.");
+      await Promise.all([refreshInventory(), onCatalogChange()]);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Could not record the sale.");
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function cancelSale(sale: AdminInventorySale) {
+    if (!window.confirm("Cancel this in-person sale? Its stock will be restored and it will be removed from sales and profit totals.")) return;
+    setSaving(true);
+    setError("");
+    setNotice("");
+    try {
+      await cancelInPersonSale(sale.id);
+      setNotice("Sale cancelled and stock restored.");
+      await Promise.all([refreshInventory(), onCatalogChange()]);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Could not cancel the sale.");
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  const productNames = new Map(products.map((product) => [product.id, product.name]));
+  const trackedProducts = products.filter((product) => product.inventory_tracked);
+  const availableForInPerson = trackedProducts.filter((product) => product.stock_quantity > 0);
+
+  return (
+    <div className="inventory-page">
+      {error && <p className="form-notice error-notice" role="alert">{error}</p>}
+      {notice && <p className="form-notice inventory-success" role="status">{notice}</p>}
+      {loading ? <section className="admin-panel"><p className="admin-list-note">Loading inventory…</p></section> : (
+        <>
+          <section className="admin-stats inventory-stats">
+            <div className="stat-card"><span>Products with stock tracking</span><strong>{summary?.tracked_products ?? 0}</strong><small>Purchases enable tracking for a product</small></div>
+            <div className="stat-card"><span>Units on hand</span><strong>{summary?.units_in_stock ?? 0}</strong><small>{summary?.pending_online_orders ?? 0} online orders awaiting completion</small></div>
+            <div className="stat-card"><span>Completed sales</span><strong>{formatInventoryMoney(summary?.completed_sales ?? 0)}</strong><small>Online and in-person product sales</small></div>
+            <div className="stat-card"><span>Purchase spend</span><strong>{formatInventoryMoney(summary?.purchase_spend ?? 0)}</strong><small>Recorded stock purchases</small></div>
+            <div className="stat-card"><span>Gross profit · known costs</span><strong>{formatInventoryMoney(summary?.gross_profit ?? 0)}</strong><small>Cost of goods: {formatInventoryMoney(summary?.tracked_cost_of_goods ?? 0)}</small></div>
+          </section>
+          <p className="admin-list-note inventory-explainer">Stock is counted in sellable menu items. Purchases use weighted-average unit cost. Online orders reserve stock when submitted; rejected or cancelled orders return it. Gross profit excludes sales with no recorded purchase cost, addon costs, delivery fees, and other operating expenses.</p>
+
+          <div className="inventory-actions-grid">
+            <form className="admin-panel inventory-form" onSubmit={(event) => void savePurchase(event)}>
+              <div className="panel-title"><div><span className="eyebrow">RESTOCK</span><h3>Record a purchase</h3></div></div>
+              <label>Product<select required value={purchaseProductId} onChange={(event) => setPurchaseProductId(event.target.value)}><option value="">Choose product</option>{products.map((product) => <option value={product.id} key={product.id}>{product.name}</option>)}</select></label>
+              <div className="inventory-input-row">
+                <label>Quantity bought<input required type="number" min="1" max="100000" step="1" value={purchaseQuantity} onChange={(event) => setPurchaseQuantity(event.target.value)} /></label>
+                <label>Cost per item (₱)<input required type="number" min="0" max="99999999.99" step="0.01" value={purchaseUnitCost} onChange={(event) => setPurchaseUnitCost(event.target.value)} /></label>
+              </div>
+              <label>Supplier <span className="optional">(optional)</span><input maxLength={120} value={supplier} onChange={(event) => setSupplier(event.target.value)} /></label>
+              <button className="admin-action-button accept" type="submit" disabled={saving || !purchaseProductId}>{saving ? "Saving…" : "Add purchase to stock"}</button>
+            </form>
+
+            <form className="admin-panel inventory-form" onSubmit={(event) => void saveInPersonSale(event)}>
+              <div className="panel-title"><div><span className="eyebrow">WALK-IN</span><h3>Record an in-person sale</h3></div></div>
+              <label>Product<select required value={saleProductId} onChange={(event) => setSaleProductId(event.target.value)}><option value="">Choose in-stock product</option>{availableForInPerson.map((product) => <option value={product.id} key={product.id}>{product.name} · {product.stock_quantity} left</option>)}</select></label>
+              <div className="inventory-input-row">
+                <label>Quantity sold<input required type="number" min="1" max="99" step="1" value={saleQuantity} onChange={(event) => setSaleQuantity(event.target.value)} /></label>
+                <label>Unit selling price<input readOnly value={saleProductId ? formatPrice(products.find((product) => product.id === saleProductId)?.price ?? 0) : "Select a product"} /></label>
+              </div>
+              <label>Customer name <span className="optional">(optional)</span><input maxLength={120} value={customerName} onChange={(event) => setCustomerName(event.target.value)} /></label>
+              <button className="admin-action-button accept" type="submit" disabled={saving || !saleProductId}>{saving ? "Saving…" : "Record sale"}</button>
+            </form>
+          </div>
+
+          <section className="admin-panel admin-list-panel inventory-stock-panel">
+            <div className="panel-title"><div><span className="eyebrow">CURRENT STOCK</span><h3>Products on hand</h3></div><Link className="text-link" to="/admin/products">Manage products <ArrowRight size={14} /></Link></div>
+            {products.length === 0 ? <p className="admin-list-note">Add products before recording purchases.</p> : (
+              <div className="inventory-table-wrap">
+                <table className="inventory-table">
+                  <thead><tr><th>Product</th><th>Stock</th><th>Average cost</th><th>Menu price</th><th>Customer menu</th></tr></thead>
+                  <tbody>{products.map((product) => (
+                    <tr key={product.id}>
+                      <td>{product.name}</td>
+                      <td>{product.inventory_tracked ? `${product.stock_quantity} units` : "Not tracked"}</td>
+                      <td>{product.inventory_tracked ? formatInventoryMoney(product.average_unit_cost) : "—"}</td>
+                      <td>{formatPrice(product.price)}</td>
+                      <td>{!product.is_active ? "Archived" : !product.is_available ? "Unavailable" : product.inventory_tracked && product.stock_quantity === 0 ? "Sold out" : "Available"}</td>
+                    </tr>
+                  ))}</tbody>
+                </table>
+              </div>
+            )}
+          </section>
+
+          <div className="inventory-history-grid">
+            <section className="admin-panel admin-list-panel">
+              <div className="panel-title"><div><span className="eyebrow">PURCHASE LOG</span><h3>Recent stock purchases</h3></div><span className="preview-label">{purchases.length} RECORDS</span></div>
+              {purchases.length === 0 ? <p className="admin-list-note">Purchases you record will appear here.</p> : (
+                <div className="inventory-table-wrap"><table className="inventory-table">
+                  <thead><tr><th>Date</th><th>Product</th><th>Qty</th><th>Unit cost</th><th>Total cost</th></tr></thead>
+                  <tbody>{purchases.map((purchase) => (
+                    <tr key={purchase.id}>
+                      <td>{formatAdminTimestamp(purchase.created_at)}</td>
+                      <td>{productNames.get(purchase.product_id) ?? "Archived product"}{purchase.supplier && <small>{purchase.supplier}</small>}</td>
+                      <td>{purchase.quantity}</td>
+                      <td>{formatInventoryMoney(purchase.unit_cost)}</td>
+                      <td>{formatInventoryMoney(purchase.unit_cost * purchase.quantity)}</td>
+                    </tr>
+                  ))}</tbody>
+                </table></div>
+              )}
+            </section>
+            <section className="admin-panel admin-list-panel">
+              <div className="panel-title"><div><span className="eyebrow">SALES LOG</span><h3>Recent sales</h3></div><Link className="text-link" to="/admin/orders">Online orders <ArrowRight size={14} /></Link></div>
+              {sales.length === 0 ? <p className="admin-list-note">Completed online and in-person sales will appear here.</p> : (
+                <div className="inventory-table-wrap"><table className="inventory-table">
+                  <thead><tr><th>Date / customer</th><th>Items</th><th>Total</th><th>Status</th><th /></tr></thead>
+                  <tbody>{sales.map((sale) => (
+                    <tr key={sale.id}>
+                      <td>{formatAdminTimestamp(sale.created_at)}<small>{sale.source === "online" ? "Online order" : sale.customer_name || "Walk-in"}</small></td>
+                      <td>{sale.items.map((item) => `${item.quantity} × ${item.product_name}`).join(", ")}</td>
+                      <td>{formatPrice(sale.items.reduce((total, item) => total + item.line_total, 0))}</td>
+                      <td>{sale.status === "pending" ? "Order pending" : sale.status === "completed" ? "Completed" : "Cancelled"}</td>
+                      <td>{sale.source === "in_person" && sale.status === "completed" && <button className="admin-action-button reject" type="button" disabled={saving} onClick={() => void cancelSale(sale)}>Cancel sale</button>}</td>
+                    </tr>
+                  ))}</tbody>
+                </table></div>
+              )}
+            </section>
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
+
+function formatInventoryMoney(amount: number): string {
+  return new Intl.NumberFormat("en-PH", {
+    style: "currency",
+    currency: "PHP",
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  }).format(amount);
 }
 
 type PromotionEditorDraft = {

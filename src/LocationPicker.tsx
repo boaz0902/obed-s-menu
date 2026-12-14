@@ -40,7 +40,6 @@ export function LocationPicker({
   const onChangeRef = useRef(onChange);
   const valueRef = useRef(value);
   const apiKey = import.meta.env.VITE_GOOGLE_MAPS_API_KEY?.trim() ?? "";
-  const [mapReady, setMapReady] = useState(false);
   const [mapError, setMapError] = useState("");
   const [locationMessage, setLocationMessage] = useState("");
   const [locating, setLocating] = useState(false);
@@ -104,7 +103,6 @@ export function LocationPicker({
           markerRef.current.setPosition(position);
         };
         if (valueRef.current) pinLocationRef.current(valueRef.current);
-        setMapReady(true);
         setMapError("");
       })
       .catch((error: unknown) => {
@@ -130,8 +128,11 @@ export function LocationPicker({
     if (value) pinLocationRef.current?.(value);
   }, [value]);
 
-  function useCurrentLocation() {
-    if (!mapReady) return;
+  async function useCurrentLocation() {
+    if (!window.isSecureContext) {
+      setLocationMessage("Location access requires a secure HTTPS connection. Tap the map to place your pin.");
+      return;
+    }
     if (!navigator.geolocation) {
       setLocationMessage("Your browser does not support location access. Tap the map to place your pin.");
       return;
@@ -139,26 +140,34 @@ export function LocationPicker({
 
     setLocating(true);
     setLocationMessage("");
-    navigator.geolocation.getCurrentPosition(
-      (position) => {
-        onChange({
-          latitude: position.coords.latitude,
-          longitude: position.coords.longitude,
+    try {
+      let position: GeolocationPosition;
+      try {
+        position = await getCurrentPosition({
+          enableHighAccuracy: false,
+          timeout: 15_000,
+          maximumAge: 60_000,
         });
-        setLocationMessage("Your current location is pinned. Drag the marker to adjust it.");
-        setLocating(false);
-      },
-      (error) => {
-        const message = error.code === error.PERMISSION_DENIED
-          ? "Location permission was denied. Tap the map to place your pin."
-          : error.code === error.TIMEOUT
-            ? "We couldn't get your location in time. Tap the map to place your pin."
-            : "Your location is unavailable. Tap the map to place your pin.";
-        setLocationMessage(message);
-        setLocating(false);
-      },
-      { enableHighAccuracy: true, timeout: 12_000, maximumAge: 30_000 },
-    );
+      } catch (cause) {
+        if (isPermissionDenied(cause)) throw cause;
+        setLocationMessage("Getting a more precise GPS fix...");
+        position = await getCurrentPosition({
+          enableHighAccuracy: true,
+          timeout: 30_000,
+          maximumAge: 0,
+        });
+      }
+
+      onChange({
+        latitude: position.coords.latitude,
+        longitude: position.coords.longitude,
+      });
+      setLocationMessage("Your current location is pinned. Drag the marker to adjust it.");
+    } catch (cause) {
+      setLocationMessage(locationErrorMessage(cause));
+    } finally {
+      setLocating(false);
+    }
   }
 
   return (
@@ -168,8 +177,8 @@ export function LocationPicker({
           <b>Pin your delivery location</b>
           <p>Tap the map to place the pin, or drag it to the exact spot.</p>
         </div>
-        <button type="button" className="button button-outline location-button" onClick={useCurrentLocation} disabled={locating || !mapReady}>
-          <MapPin size={14} aria-hidden="true" /> {locating ? "Finding you…" : mapReady ? "Use my location" : "Map unavailable"}
+        <button type="button" className="button button-outline location-button" onClick={() => void useCurrentLocation()} disabled={locating}>
+          <MapPin size={14} aria-hidden="true" /> {locating ? "Finding you…" : "Use my location"}
         </button>
       </div>
       <div className="delivery-location-map">
@@ -189,4 +198,32 @@ export function LocationPicker({
       {locationMessage && <p className="location-message" role="status">{locationMessage}</p>}
     </div>
   );
+}
+
+function getCurrentPosition(options: PositionOptions): Promise<GeolocationPosition> {
+  return new Promise((resolve, reject) => {
+    navigator.geolocation.getCurrentPosition(resolve, reject, options);
+  });
+}
+
+function isPermissionDenied(cause: unknown): cause is GeolocationPositionError {
+  return typeof cause === "object"
+    && cause !== null
+    && "code" in cause
+    && cause.code === 1;
+}
+
+function locationErrorMessage(cause: unknown): string {
+  if (isPermissionDenied(cause)) {
+    return "Location access was blocked. Allow location for this site in your browser settings, then try again or tap the map.";
+  }
+  if (
+    typeof cause === "object"
+    && cause !== null
+    && "code" in cause
+    && cause.code === 3
+  ) {
+    return "Your browser couldn't get a location fix. Check that Location Services are on, then try again or tap the map.";
+  }
+  return "Your location is unavailable. Check that Location Services are on, then try again or tap the map.";
 }

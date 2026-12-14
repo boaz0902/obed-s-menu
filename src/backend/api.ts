@@ -10,6 +10,9 @@ import type {
   BusinessSettingsRow,
   AddonOptionRow,
   CategoryRow,
+  InventoryPurchaseRow,
+  InventorySaleItemRow,
+  InventorySaleRow,
   Json,
   OrderItemRow,
   OrderRow,
@@ -49,7 +52,17 @@ export type OrderSummary = {
 };
 
 export type CreatedOrder = OrderSummary & { trackingToken: string };
-export type AdminProduct = ProductRow & { addon_ids: string[] };
+export type AdminProduct = ProductRow & { addon_ids: string[]; average_unit_cost: number };
+export type AdminInventorySale = InventorySaleRow & { items: InventorySaleItemRow[] };
+export type AdminInventorySummary = {
+  tracked_products: number;
+  units_in_stock: number;
+  completed_sales: number;
+  tracked_cost_of_goods: number;
+  gross_profit: number;
+  purchase_spend: number;
+  pending_online_orders: number;
+};
 export type ProductInput = Pick<
   ProductRow,
   "category_id" | "name" | "description" | "price" | "image_url" | "badge" | "is_active" | "is_available"
@@ -114,7 +127,7 @@ export async function fetchCatalog(): Promise<Catalog> {
       .order("sort_order"),
     client
       .from("products")
-      .select("id, category_id, name, description, price, image_url, badge, sort_order, is_available")
+      .select("id, category_id, name, description, price, image_url, badge, sort_order, is_available, inventory_tracked, stock_quantity")
       .eq("is_active", true)
       .order("sort_order"),
     client
@@ -158,7 +171,16 @@ export async function fetchCatalog(): Promise<Catalog> {
   }));
   const products: Product[] = (productResult.data as Pick<
     ProductRow,
-    "id" | "category_id" | "name" | "description" | "price" | "image_url" | "badge" | "is_available"
+    | "id"
+    | "category_id"
+    | "name"
+    | "description"
+    | "price"
+    | "image_url"
+    | "badge"
+    | "is_available"
+    | "inventory_tracked"
+    | "stock_quantity"
   >[]).flatMap((product) => {
     const category = categoryById.get(product.category_id);
     if (!category) return [];
@@ -169,7 +191,9 @@ export async function fetchCatalog(): Promise<Catalog> {
       description: product.description,
       price: product.price,
       image: product.image_url,
-      isAvailable: product.is_available,
+      isAvailable: product.is_available && (!product.inventory_tracked || product.stock_quantity > 0),
+      inventoryTracked: product.inventory_tracked,
+      stockQuantity: product.stock_quantity,
       ...(addonsByProduct.has(product.id) ? { addons: addonsByProduct.get(product.id) } : {}),
       ...(product.badge ? { badge: product.badge } : {}),
     }];
@@ -197,20 +221,105 @@ export async function fetchAdminProducts(): Promise<AdminProduct[]> {
     .order("sort_order")
     .order("name");
   if (error) throw new Error(error.message);
-  const { data: addonLinks, error: addonError } = await client
-    .from("product_addons")
-    .select("product_id, addon_id");
-  if (addonError) throw new Error(addonError.message);
+  const [addonResult, costResult] = await Promise.all([
+    client.from("product_addons").select("product_id, addon_id"),
+    client.from("inventory_product_costs").select("product_id, average_unit_cost"),
+  ]);
+  if (addonResult.error) throw new Error(addonResult.error.message);
+  if (costResult.error) throw new Error(costResult.error.message);
   const addonIdsByProduct = new Map<string, string[]>();
-  for (const link of addonLinks) {
+  for (const link of addonResult.data) {
     const current = addonIdsByProduct.get(link.product_id) ?? [];
     current.push(link.addon_id);
     addonIdsByProduct.set(link.product_id, current);
   }
+  const averageCostByProduct = new Map(
+    costResult.data.map((cost) => [cost.product_id, cost.average_unit_cost]),
+  );
   return data.map((product) => ({
     ...product,
     addon_ids: addonIdsByProduct.get(product.id) ?? [],
+    average_unit_cost: averageCostByProduct.get(product.id) ?? 0,
   }));
+}
+
+export async function fetchInventoryHistory(limit = 100): Promise<{
+  purchases: InventoryPurchaseRow[];
+  sales: AdminInventorySale[];
+}> {
+  const client = getSupabaseClient();
+  const [purchaseResult, salesResult] = await Promise.all([
+    client.from("inventory_purchases").select("*").order("created_at", { ascending: false }).limit(limit),
+    client.from("inventory_sales").select("*").order("created_at", { ascending: false }).limit(limit),
+  ]);
+  if (purchaseResult.error) throw new Error(purchaseResult.error.message);
+  if (salesResult.error) throw new Error(salesResult.error.message);
+  if (!salesResult.data.length) return { purchases: purchaseResult.data, sales: [] };
+
+  const { data: items, error: itemsError } = await client
+    .from("inventory_sale_items")
+    .select("*")
+    .in("sale_id", salesResult.data.map((sale) => sale.id));
+  if (itemsError) throw new Error(itemsError.message);
+  const itemsBySale = new Map<string, InventorySaleItemRow[]>();
+  for (const item of items) {
+    const current = itemsBySale.get(item.sale_id) ?? [];
+    current.push(item);
+    itemsBySale.set(item.sale_id, current);
+  }
+  return {
+    purchases: purchaseResult.data,
+    sales: salesResult.data.map((sale) => ({ ...sale, items: itemsBySale.get(sale.id) ?? [] })),
+  };
+}
+
+export async function fetchAdminInventorySummary(): Promise<AdminInventorySummary> {
+  const { data, error } = await getSupabaseClient().rpc("admin_inventory_summary");
+  if (error) throw new Error(error.message);
+  if (!isRecord(data)) throw new Error("The server returned an invalid inventory summary.");
+  return {
+    tracked_products: readNumber(data, "tracked_products"),
+    units_in_stock: readNumber(data, "units_in_stock"),
+    completed_sales: readNumber(data, "completed_sales"),
+    tracked_cost_of_goods: readNumber(data, "tracked_cost_of_goods"),
+    gross_profit: readNumber(data, "gross_profit"),
+    purchase_spend: readNumber(data, "purchase_spend"),
+    pending_online_orders: readNumber(data, "pending_online_orders"),
+  };
+}
+
+export async function recordInventoryPurchase(input: {
+  productId: string;
+  quantity: number;
+  unitCost: number;
+  supplier: string;
+}): Promise<InventoryPurchaseRow> {
+  const { data, error } = await getSupabaseClient().rpc("record_inventory_purchase", {
+    p_product_id: input.productId,
+    p_quantity: input.quantity,
+    p_unit_cost: input.unitCost,
+    p_supplier: input.supplier,
+  });
+  if (error) throw new Error(error.message);
+  return data;
+}
+
+export async function recordInPersonSale(input: {
+  productId: string;
+  quantity: number;
+  customerName: string;
+}): Promise<void> {
+  const { error } = await getSupabaseClient().rpc("record_in_person_sale", {
+    p_product_id: input.productId,
+    p_quantity: input.quantity,
+    p_customer_name: input.customerName,
+  });
+  if (error) throw new Error(error.message);
+}
+
+export async function cancelInPersonSale(saleId: string): Promise<void> {
+  const { error } = await getSupabaseClient().rpc("cancel_in_person_sale", { p_sale_id: saleId });
+  if (error) throw new Error(error.message);
 }
 
 export async function saveAdminProduct(input: ProductInput): Promise<AdminProduct> {
@@ -236,7 +345,17 @@ export async function saveAdminProduct(input: ProductInput): Promise<AdminProduc
     p_addon_ids: input.addon_ids ?? [],
   });
   if (addonsError) throw new Error(addonsError.message);
-  return { ...result.data, addon_ids: input.addon_ids ?? [] };
+  const { data: cost, error: costError } = await client
+    .from("inventory_product_costs")
+    .select("average_unit_cost")
+    .eq("product_id", result.data.id)
+    .maybeSingle();
+  if (costError) throw new Error(costError.message);
+  return {
+    ...result.data,
+    addon_ids: input.addon_ids ?? [],
+    average_unit_cost: cost?.average_unit_cost ?? 0,
+  };
 }
 
 export async function fetchAdminAddonOptions(): Promise<AddonOptionRow[]> {

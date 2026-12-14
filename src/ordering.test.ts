@@ -93,6 +93,17 @@ describe("cart calculations", () => {
     expect(removeCartItem(cart, getCartItemKey(cart[0]))).toEqual([]);
   });
 
+  it("does not let a tracked product exceed the available stock across flavor variants", () => {
+    const tracked = { ...products[0], inventoryTracked: true, stockQuantity: 2 };
+    const flavor = { id: "cheese", name: "Cheese", price: 0 };
+    const first = updateCartQuantity([], tracked, 2, null, []);
+    const second = updateCartQuantity(first, tracked, 1, flavor, []);
+
+    expect(first[0].quantity).toBe(2);
+    expect(second).toEqual(first);
+    expect(updateCartQuantity([], { ...tracked, stockQuantity: 0 }, 1)).toEqual([]);
+  });
+
   it("parses an optional free-delivery threshold without accepting invalid values", () => {
     expect(parseFreeDeliveryThreshold("250")).toBe(250);
     expect(parseFreeDeliveryThreshold("")).toBeNull();

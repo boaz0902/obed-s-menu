@@ -18,7 +18,7 @@ import {
   type Catalog,
 } from "./api";
 import type { BusinessSettingsRow, PromotionRow } from "./database.types";
-import { isSupabaseConfigured } from "./supabase";
+import { getSupabaseClient, isSupabaseConfigured } from "./supabase";
 
 type BackendStatus = "unconfigured" | "loading" | "ready" | "error";
 type BackendContextValue = {
@@ -85,6 +85,39 @@ export function BackendProvider({ children }: { children: ReactNode }) {
       });
     return () => {
       active = false;
+    };
+  }, [configured]);
+
+  useEffect(() => {
+    if (!configured) return;
+    let active = true;
+    const channel = getSupabaseClient()
+      .channel("customer-catalog-stock")
+      .on("postgres_changes", { event: "UPDATE", schema: "public", table: "products" }, () => {
+        void fetchCatalog()
+          .then((nextCatalog) => {
+              if (active) {
+                setCatalog(nextCatalog);
+                setError("");
+                setStatus("ready");
+              }
+          })
+          .catch((cause: unknown) => {
+              if (active) {
+                setError(cause instanceof Error ? cause.message : "Could not refresh product stock.");
+                setStatus("error");
+              }
+          });
+      })
+      .subscribe((channelStatus, channelError) => {
+        if (active && channelStatus === "CHANNEL_ERROR") {
+          setError(channelError?.message ?? "Live product stock updates could not connect.");
+            setStatus("error");
+        }
+      });
+    return () => {
+      active = false;
+      void getSupabaseClient().removeChannel(channel);
     };
   }, [configured]);
 
