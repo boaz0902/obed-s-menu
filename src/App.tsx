@@ -23,7 +23,6 @@ import {
   RotateCcw,
   ShoppingBag,
   ShoppingCart,
-  Store,
   Smartphone,
   Sparkles,
   Tag,
@@ -45,8 +44,6 @@ import {
 } from "react-router-dom";
 import { formatPrice, type Product, type ProductAddon } from "./data";
 import { LocationPicker } from "./LocationPicker";
-import { InventoryManagementPage } from "./InventoryManagementPage";
-import { QuickSalesPage } from "./QuickSalesPage";
 import { dedupeNotifications } from "./notifications";
 import {
   fetchAdminOrders,
@@ -54,7 +51,6 @@ import {
   fetchAdminAddonOptions,
   fetchAdminNotifications,
   fetchAdminProducts,
-  fetchInventoryItems,
   fetchAdminPromotions,
   fetchAdminRole,
   invokeAdminNotificationFunction,
@@ -76,13 +72,7 @@ import {
   type OrderSummary,
 } from "./backend/api";
 import { useBackend } from "./backend/BackendContext";
-import type {
-  AddonOptionRow,
-  BusinessSettingsRow,
-  InventoryItemRow,
-  OrderStatus,
-  PromotionRow,
-} from "./backend/database.types";
+import type { AddonOptionRow, BusinessSettingsRow, OrderStatus, PromotionRow } from "./backend/database.types";
 import { getSupabaseClient, isSupabaseConfigured } from "./backend/supabase";
 import {
   calculateOrderTotals,
@@ -109,7 +99,7 @@ import {
 import type { Session } from "@supabase/supabase-js";
 
 type CartLine = CartItem;
-type AdminPage = "Dashboard" | "Orders" | "Products" | "Quick Sales" | "Inventory" | "Promotions" | "Settings";
+type AdminPage = "Dashboard" | "Orders" | "Products" | "Promotions" | "Settings";
 
 type InstallPromptEvent = Event & {
   prompt: () => Promise<void>;
@@ -847,14 +837,7 @@ function ProductCard({
         )}
       </div>
       <div className="product-info">
-        <div>
-          <span className="product-category">{product.category}</span>
-          <h3>{product.name}</h3>
-          <p>{product.description}</p>
-          {product.inventoryTracked && product.isAvailable && (
-            <small className="product-stock">{product.stockQuantity} {product.inventoryUnit ?? "units"} in stock</small>
-          )}
-        </div>
+        <div><span className="product-category">{product.category}</span><h3>{product.name}</h3><p>{product.description}</p></div>
         <strong>{product.addons?.length ? `From ${formatPrice(product.price)}` : formatPrice(product.price)}</strong>
       </div>
     </motion.article>
@@ -1606,8 +1589,6 @@ const adminLinks: { page: AdminPage; path: string }[] = [
   { page: "Dashboard", path: "/admin" },
   { page: "Orders", path: "/admin/orders" },
   { page: "Products", path: "/admin/products" },
-  { page: "Quick Sales", path: "/admin/quick-sales" },
-  { page: "Inventory", path: "/admin/inventory" },
   { page: "Promotions", path: "/admin/promotions" },
   { page: "Settings", path: "/admin/settings" },
 ];
@@ -1866,8 +1847,6 @@ function AdminLayout({ role, email }: { role: "owner" | "partner"; email: string
               {page === "Dashboard" && <AdminDashboard products={catalog.products} ordering={ordering} />}
               {page === "Orders" && <AdminOrders />}
               {page === "Products" && <AdminProducts categories={catalog.categories} onCatalogChange={refreshCatalog} />}
-              {page === "Quick Sales" && <QuickSalesPage onCatalogChange={refreshCatalog} />}
-              {page === "Inventory" && <AdminInventory onCatalogChange={refreshCatalog} />}
               {page === "Promotions" && <AdminPromotions onPromotionsChange={refreshPromotions} />}
               {page === "Settings" && <AdminSettings settings={settings} onSave={saveSettings} canConfigureFreeDeliveryThreshold={role === "owner"} role={role} />}
             </motion.div>
@@ -1882,8 +1861,6 @@ function adminIcon(label: AdminPage) {
   const iconProps = { size: 17, strokeWidth: 1.6 };
   if (label === "Orders") return <ShoppingBag {...iconProps} />;
   if (label === "Products") return <ShoppingCart {...iconProps} />;
-  if (label === "Quick Sales") return <Store {...iconProps} />;
-  if (label === "Inventory") return <Archive {...iconProps} />;
   if (label === "Promotions") return <Sparkles {...iconProps} />;
   if (label === "Settings") return <Clock3 {...iconProps} />;
   return <span className="dashboard-icon">◫</span>;
@@ -2089,13 +2066,8 @@ function AdminOrders() {
               <div className="admin-order-heading">
                 <div><span className="eyebrow">{order.order_reference}</span><h3>{order.customer_name}</h3><a href={`tel:${order.customer_mobile.replace(/[^\d+]/g, "")}`}>{order.customer_mobile}</a></div>
                 <div className="admin-order-controls">
-                  <select aria-label={`Update status for ${order.order_reference}`} value={order.status} disabled={updatingOrder === order.id} onChange={(event) => void changeStatus(order.id, event.target.value as OrderStatus)}>{orderStatuses.filter((status) => !["completed", "rejected", "cancelled"].includes(order.status) || status === order.status).map((status) => <option value={status} key={status}>{formatOrderStatus(status)}</option>)}</select>
+                  <select aria-label={`Update status for ${order.order_reference}`} value={order.status} disabled={updatingOrder === order.id} onChange={(event) => void changeStatus(order.id, event.target.value as OrderStatus)}>{orderStatuses.map((status) => <option value={status} key={status}>{formatOrderStatus(status)}</option>)}</select>
                   {order.status === "pending" && <div className="order-decision-actions"><button type="button" className="admin-action-button accept" disabled={updatingOrder === order.id} onClick={() => void changeStatus(order.id, "accepted")}><Check size={13} /> Accept</button><button type="button" className="admin-action-button reject" disabled={updatingOrder === order.id} onClick={() => void changeStatus(order.id, "rejected")}><X size={13} /> Reject</button></div>}
-                  {!["completed", "rejected", "cancelled"].includes(order.status) && <button type="button" className="admin-action-button reject" disabled={updatingOrder === order.id} onClick={() => {
-                    if (window.confirm(`Cancel order ${order.order_reference}? Its reserved stock will be returned.`)) {
-                      void changeStatus(order.id, "cancelled");
-                    }
-                  }}><X size={13} /> Cancel order</button>}
                 </div>
               </div>
               <div className="admin-order-meta"><span><CalendarDays size={13} /> {formatDeliveryDate(order.delivery_date)} · {formatDeliveryTime(order.delivery_time, order.slot_interval_minutes)}</span><b>{formatPrice(order.total)} · {order.payment_method}</b></div>
@@ -2159,15 +2131,6 @@ type ProductEditorDraft = {
   badge: string;
   is_active: boolean;
   is_available: boolean;
-  inventory_unit: string;
-  purchase_unit: string;
-  low_stock_threshold: string;
-  inventory_low_stock_threshold: string;
-  tracking_type: "piece" | "weight" | "volume" | "serving" | "recipe" | "none";
-  sale_mode: "standard" | "measured";
-  standard_quantity: string;
-  price_per_base_unit: string;
-  recipe_lines: { inventory_item_id: string; quantity_per_sale: string }[];
   addon_ids: string[];
 };
 
@@ -2186,7 +2149,6 @@ function AdminProducts({
   onCatalogChange: () => Promise<void>;
 }) {
   const [products, setProducts] = useState<AdminProduct[]>([]);
-  const [inventoryItems, setInventoryItems] = useState<InventoryItemRow[]>([]);
   const [draft, setDraft] = useState<ProductEditorDraft | null>(null);
   const [addonOptions, setAddonOptions] = useState<AddonOptionRow[]>([]);
   const [addonDraft, setAddonDraft] = useState<AddonEditorDraft | null>(null);
@@ -2197,24 +2159,21 @@ function AdminProducts({
   const categoryNames = new Map(categories.map((category) => [category.id, category.name]));
 
   async function loadProducts() {
-    const [nextProducts, nextAddons, nextInventoryItems] = await Promise.all([
+    const [nextProducts, nextAddons] = await Promise.all([
       fetchAdminProducts(),
       fetchAdminAddonOptions(),
-      fetchInventoryItems(),
     ]);
     setProducts(nextProducts);
     setAddonOptions(nextAddons);
-    setInventoryItems(nextInventoryItems);
   }
 
   useEffect(() => {
     let active = true;
-    Promise.all([fetchAdminProducts(), fetchAdminAddonOptions(), fetchInventoryItems()])
-      .then(([items, addons, nextInventoryItems]) => {
+    Promise.all([fetchAdminProducts(), fetchAdminAddonOptions()])
+      .then(([items, addons]) => {
         if (active) {
           setProducts(items);
           setAddonOptions(addons);
-          setInventoryItems(nextInventoryItems);
         }
       })
       .catch((cause: unknown) => { if (active) setError(cause instanceof Error ? cause.message : "Could not load products."); })
@@ -2232,15 +2191,6 @@ function AdminProducts({
       badge: "",
       is_active: true,
       is_available: true,
-      inventory_unit: "piece",
-      purchase_unit: "pack",
-      low_stock_threshold: "0",
-      inventory_low_stock_threshold: "0",
-      tracking_type: "none",
-      sale_mode: "standard",
-      standard_quantity: "1",
-      price_per_base_unit: "",
-      recipe_lines: [],
       addon_ids: [],
     });
     setImageFile(null);
@@ -2259,22 +2209,6 @@ function AdminProducts({
       badge: product.badge ?? "",
       is_active: product.is_active,
       is_available: product.is_available,
-      inventory_unit: product.inventory_unit,
-      purchase_unit: product.purchase_unit,
-      low_stock_threshold: String(product.low_stock_threshold),
-      inventory_low_stock_threshold: String(
-        product.inventory_item_id
-          ? inventoryItems.find((item) => item.id === product.inventory_item_id)?.low_stock_threshold ?? product.low_stock_threshold
-          : product.low_stock_threshold,
-      ),
-      tracking_type: product.tracking_type,
-      sale_mode: product.sale_mode,
-      standard_quantity: String(product.standard_quantity),
-      price_per_base_unit: product.price_per_base_unit === null ? "" : String(product.price_per_base_unit),
-      recipe_lines: product.recipe_lines.map((line) => ({
-        inventory_item_id: line.inventory_item_id,
-        quantity_per_sale: String(line.quantity_per_sale),
-      })),
       addon_ids: product.addon_ids,
     });
     setImageFile(null);
@@ -2293,43 +2227,6 @@ function AdminProducts({
       setError("Choose a category.");
       return;
     }
-    const lowStockThreshold = Number(draft.inventory_low_stock_threshold);
-    if (!draft.inventory_unit.trim() || draft.inventory_unit.trim().length > 24) {
-      setError("Enter an inventory unit label up to 24 characters.");
-      return;
-    }
-    if (!draft.purchase_unit.trim() || draft.purchase_unit.trim().length > 24) {
-      setError("Enter a purchase unit label up to 24 characters.");
-      return;
-    }
-    if (!Number.isFinite(lowStockThreshold) || lowStockThreshold < 0 || lowStockThreshold > 1000000000) {
-      setError("Enter a valid low-stock threshold of zero or more.");
-      return;
-    }
-    const standardQuantity = Number(draft.standard_quantity);
-    if (draft.tracking_type !== "none" && draft.tracking_type !== "recipe"
-      && (!Number.isFinite(standardQuantity) || standardQuantity <= 0)) {
-      setError("Enter a positive standard quantity consumed per sale.");
-      return;
-    }
-    const pricePerBaseUnit = draft.price_per_base_unit === "" ? null : Number(draft.price_per_base_unit);
-    if ((draft.tracking_type === "weight" || draft.tracking_type === "volume")
-      && (pricePerBaseUnit === null || !Number.isFinite(pricePerBaseUnit) || pricePerBaseUnit < 0)) {
-      setError("Enter a valid price per gram or milliliter to enable measured sales.");
-      return;
-    }
-    const recipeLines = draft.recipe_lines.map((line) => ({
-      inventory_item_id: line.inventory_item_id,
-      quantity_per_sale: Number(line.quantity_per_sale),
-    }));
-    if (draft.tracking_type === "recipe" && (
-      recipeLines.length === 0
-      || recipeLines.some((line) => !line.inventory_item_id || !Number.isFinite(line.quantity_per_sale) || line.quantity_per_sale <= 0)
-      || new Set(recipeLines.map((line) => line.inventory_item_id)).size !== recipeLines.length
-    )) {
-      setError("Add at least one unique ingredient with a positive quantity per sale.");
-      return;
-    }
     setSaving(true);
     setError("");
     try {
@@ -2345,15 +2242,6 @@ function AdminProducts({
         badge: draft.badge,
         is_active: draft.is_active,
         is_available: draft.is_available,
-        inventory_unit: draft.inventory_unit.trim(),
-        purchase_unit: draft.purchase_unit.trim(),
-        low_stock_threshold: Math.floor(lowStockThreshold),
-        inventory_low_stock_threshold: lowStockThreshold,
-        tracking_type: draft.tracking_type,
-        sale_mode: draft.sale_mode,
-        standard_quantity: standardQuantity,
-        price_per_base_unit: pricePerBaseUnit,
-        recipe_lines: recipeLines,
         addon_ids: draft.addon_ids,
       });
       await Promise.all([loadProducts(), onCatalogChange()]);
@@ -2380,17 +2268,6 @@ function AdminProducts({
         badge: product.badge,
         is_active: changes.is_active ?? product.is_active,
         is_available: changes.is_available ?? product.is_available,
-        inventory_unit: product.inventory_unit,
-        purchase_unit: product.purchase_unit,
-        low_stock_threshold: product.low_stock_threshold,
-        inventory_low_stock_threshold: product.inventory_item_id
-          ? inventoryItems.find((item) => item.id === product.inventory_item_id)?.low_stock_threshold ?? product.low_stock_threshold
-          : product.low_stock_threshold,
-        tracking_type: product.tracking_type,
-        sale_mode: product.sale_mode,
-        standard_quantity: product.standard_quantity,
-        price_per_base_unit: product.price_per_base_unit,
-        recipe_lines: product.recipe_lines,
         addon_ids: product.addon_ids,
       });
       await Promise.all([loadProducts(), onCatalogChange()]);
@@ -2469,7 +2346,7 @@ function AdminProducts({
 
   return (
     <section className="admin-panel admin-list-panel">
-      <div className="panel-title"><div><span className="eyebrow">YOUR MENU, YOUR WAY</span><h3>Products</h3></div><div className="inventory-panel-actions"><Link className="admin-action-button" to="/admin/inventory">Manage stock</Link><button type="button" className="admin-action-button accept" onClick={startNewProduct}><Plus size={14} /> Add product</button></div></div>
+      <div className="panel-title"><div><span className="eyebrow">YOUR MENU, YOUR WAY</span><h3>Products</h3></div><button type="button" className="admin-action-button accept" onClick={startNewProduct}><Plus size={14} /> Add product</button></div>
       {error && <p className="form-notice error-notice" role="alert">{error}</p>}
       {draft && (
         <form className="admin-editor-form" onSubmit={(event) => void saveProduct(event)}>
@@ -2478,66 +2355,6 @@ function AdminProducts({
             <label>Product name<input required maxLength={120} value={draft.name} onChange={(event) => setDraft({ ...draft, name: event.target.value })} /></label>
             <label>Category<select required value={draft.category_id} onChange={(event) => setDraft({ ...draft, category_id: event.target.value })}><option value="">Choose category</option>{categories.map((category) => <option value={category.id} key={category.id}>{category.name}</option>)}</select></label>
             <label>Price (₱)<input type="number" min="0" step="1" required value={draft.price} onChange={(event) => setDraft({ ...draft, price: event.target.value })} /></label>
-            <label>Selling unit<input required maxLength={24} value={draft.inventory_unit} onChange={(event) => setDraft({ ...draft, inventory_unit: event.target.value })} placeholder="piece, serving" /></label>
-            <label>Purchase unit<input required maxLength={24} value={draft.purchase_unit} onChange={(event) => setDraft({ ...draft, purchase_unit: event.target.value })} placeholder="pack, bag, case" /></label>
-            <label>Inventory tracking<select value={draft.tracking_type} onChange={(event) => setDraft({
-              ...draft,
-              tracking_type: event.target.value as ProductEditorDraft["tracking_type"],
-              sale_mode: "standard",
-            })}>
-              <option value="none">Not tracked</option>
-              <option value="piece">Pieces</option>
-              <option value="weight">Weight (grams)</option>
-              <option value="volume">Volume (milliliters)</option>
-              <option value="serving">Servings</option>
-              <option value="recipe">Recipe / ingredients</option>
-            </select></label>
-            <label>Low-stock warning at<input type="number" min="0" step="0.001" value={draft.inventory_low_stock_threshold} onChange={(event) => setDraft({ ...draft, inventory_low_stock_threshold: event.target.value })} /></label>
-            {["piece", "weight", "volume", "serving"].includes(draft.tracking_type) && <>
-              <label>Stock consumed per sale<input type="number" min="0.000001" step="0.001" required value={draft.standard_quantity} onChange={(event) => setDraft({ ...draft, standard_quantity: event.target.value })} /></label>
-              <p className="inventory-config-help">Base unit: {draft.tracking_type === "weight" ? "g" : draft.tracking_type === "volume" ? "ml" : draft.tracking_type === "piece" ? "piece" : "serving"}. Online orders use this standard amount.</p>
-            </>}
-            {(draft.tracking_type === "weight" || draft.tracking_type === "volume") && <>
-              <label>Quick Sales mode<select value={draft.sale_mode} onChange={(event) => setDraft({ ...draft, sale_mode: event.target.value as ProductEditorDraft["sale_mode"] })}>
-                <option value="standard">Standard servings</option>
-                <option value="measured">Measured quantity</option>
-              </select></label>
-              <label>Price per {draft.tracking_type === "weight" ? "gram" : "milliliter"} (₱)<input required type="number" min="0" step="0.0001" value={draft.price_per_base_unit} onChange={(event) => setDraft({ ...draft, price_per_base_unit: event.target.value })} /></label>
-            </>}
-            {draft.tracking_type === "recipe" && <div className="admin-form-wide">
-              <div className="panel-title"><div><b>Recipe ingredients</b><small>Amounts are in each ingredient's base unit, consumed per menu item.</small></div>
-                <button type="button" className="admin-action-button" onClick={() => {
-                  const available = inventoryItems.find((item) => item.is_active && !draft.recipe_lines.some((line) => line.inventory_item_id === item.id));
-                  if (available) setDraft({ ...draft, recipe_lines: [...draft.recipe_lines, { inventory_item_id: available.id, quantity_per_sale: "1" }] });
-                }} disabled={!inventoryItems.some((item) => item.is_active && !draft.recipe_lines.some((line) => line.inventory_item_id === item.id))}>Add ingredient</button>
-              </div>
-              {draft.recipe_lines.map((line, index) => {
-                const item = inventoryItems.find((candidate) => candidate.id === line.inventory_item_id);
-                const options = inventoryItems.filter((candidate) => candidate.is_active
-                  && (candidate.id === line.inventory_item_id
-                    || !draft.recipe_lines.some((other, otherIndex) => otherIndex !== index && other.inventory_item_id === candidate.id)));
-                return <div className="inventory-input-row" key={`${line.inventory_item_id}-${index}`}>
-                  <label>Ingredient<select required value={line.inventory_item_id} onChange={(event) => setDraft({
-                    ...draft,
-                    recipe_lines: draft.recipe_lines.map((entry, entryIndex) => entryIndex === index
-                      ? { ...entry, inventory_item_id: event.target.value }
-                      : entry),
-                  })}>{options.map((option) => <option key={option.id} value={option.id}>{option.name} ({option.base_unit})</option>)}</select></label>
-                  <label>Quantity per sale ({item?.base_unit ?? "unit"})<input required type="number" min="0.000001" step="0.001" value={line.quantity_per_sale} onChange={(event) => setDraft({
-                    ...draft,
-                    recipe_lines: draft.recipe_lines.map((entry, entryIndex) => entryIndex === index
-                      ? { ...entry, quantity_per_sale: event.target.value }
-                      : entry),
-                  })} /></label>
-                  <button type="button" className="admin-action-button reject" onClick={() => setDraft({
-                    ...draft,
-                    recipe_lines: draft.recipe_lines.filter((_, entryIndex) => entryIndex !== index),
-                  })}>Remove</button>
-                </div>;
-              })}
-              {inventoryItems.filter((item) => item.is_active).length === 0 && <p className="admin-list-note">Create ingredient stock items in <Link to="/admin/inventory">Inventory</Link> first.</p>}
-            </div>}
-            <p className="admin-form-wide inventory-config-help">Purchase pack sizes are counted separately for each delivery. No fixed quantity-per-pack is assumed. When changing a stock item's type, count its stock to zero first, then configure the new type.</p>
             <label>Badge <span className="optional">(optional)</span><input maxLength={40} value={draft.badge} onChange={(event) => setDraft({ ...draft, badge: event.target.value })} /></label>
             <label className="admin-form-wide">Description<textarea rows={2} maxLength={500} value={draft.description} onChange={(event) => setDraft({ ...draft, description: event.target.value })} /></label>
             <label className="admin-form-wide">Image URL<input type="url" value={draft.image_url} onChange={(event) => setDraft({ ...draft, image_url: event.target.value })} placeholder="https://…" /></label>
@@ -2574,9 +2391,9 @@ function AdminProducts({
           {products.map((product) => (
             <div className={`admin-product-row ${!product.is_active ? "product-archived" : ""}`} key={product.id}>
               <img src={product.image_url} alt="" />
-              <div><span className="product-category">{categoryNames.get(product.category_id) ?? "Uncategorized"}</span><b>{product.name}</b><small>{product.description}</small><small className="admin-stock-note">{product.inventory_tracked ? `Stock · ${product.stock_quantity} ${product.inventory_unit}` : "Stock not tracked · add a purchase in Inventory"}</small></div>
+              <div><span className="product-category">{categoryNames.get(product.category_id) ?? "Uncategorized"}</span><b>{product.name}</b><small>{product.description}</small></div>
               <span>{formatPrice(product.price)}</span>
-              <span className={`availability ${!product.is_available || !product.is_active || (product.inventory_tracked && product.stock_quantity === 0) ? "unavailable" : ""}`}><i />{!product.is_active ? "Archived" : product.inventory_tracked && product.stock_quantity === 0 ? "Sold out" : product.is_available ? "Available" : "Sold out"}</span>
+              <span className={`availability ${!product.is_available || !product.is_active ? "unavailable" : ""}`}><i />{!product.is_active ? "Archived" : product.is_available ? "Available" : "Sold out"}</span>
               <div className="admin-product-actions">
                 <button type="button" aria-label={`Edit ${product.name}`} onClick={() => editProduct(product)}><Pencil size={14} /></button>
                 {product.is_active && <button type="button" aria-label={`Mark ${product.name} ${product.is_available ? "sold out" : "available"}`} onClick={() => void updateProduct(product, { is_available: !product.is_available })}>{product.is_available ? <X size={14} /> : <Check size={14} />}</button>}
@@ -2589,10 +2406,6 @@ function AdminProducts({
       <p className="admin-list-note">Archiving hides a product from the customer menu without removing existing order history.</p>
     </section>
   );
-}
-
-function AdminInventory({ onCatalogChange }: { onCatalogChange: () => Promise<void> }) {
-  return <InventoryManagementPage onCatalogChange={onCatalogChange} />;
 }
 
 type PromotionEditorDraft = {

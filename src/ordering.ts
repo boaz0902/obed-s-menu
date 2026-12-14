@@ -103,29 +103,13 @@ export function updateCartQuantity(
   const key = getCartItemKey({ product, quantity: 1, includedAddon, extraAddons: cleanedExtras });
   const existing = cart.find((item) => getCartItemKey(item) === key);
   if (!existing) {
-    if (change <= 0) return cart;
-    const alreadyInCart = cart
-      .filter((item) => item.product.id === product.id)
-      .reduce((total, item) => total + item.quantity, 0);
-    const available = product.inventoryTracked
-      ? Math.max(0, (product.stockQuantity ?? 0) - alreadyInCart)
-      : 99;
-    const quantity = Math.min(change, available, 99);
-    return quantity > 0
-      ? [...cart, { product, quantity, includedAddon, extraAddons: cleanedExtras }]
-      : cart;
+    return change > 0 ? [...cart, { product, quantity: change, includedAddon, extraAddons: cleanedExtras }] : cart;
   }
 
-  const alreadyInCart = cart
-    .filter((item) => item.product.id === product.id)
-    .reduce((total, item) => total + item.quantity, 0);
-  const maximumQuantity = product.inventoryTracked
-    ? Math.max(0, (product.stockQuantity ?? 0) - alreadyInCart + existing.quantity)
-    : 99;
   return cart
     .map((item) =>
       getCartItemKey(item) === key
-        ? { ...item, quantity: Math.min(maximumQuantity, item.quantity + change) }
+        ? { ...item, quantity: item.quantity + change }
         : item,
     )
     .filter((item) => item.quantity > 0);

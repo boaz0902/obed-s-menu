@@ -38,7 +38,7 @@ The Google Maps browser key is public in the built app; restrict it by HTTP refe
    npx supabase db push
    ```
 
-   The migrations create the required tables, sample catalog/settings, RLS policies, secure order RPCs, Realtime publication entries, admin workflows, product image storage, promotions, reusable product add-ons, and inventory tracking. Seed menu names, images, descriptions, and prices are examples; review and update them before launch.
+   The migrations create the required tables, sample catalog/settings, RLS policies, secure order RPCs, Realtime publication entries, admin workflows, product image storage, promotions, and reusable product add-ons. Seed menu names, images, descriptions, and prices are examples; review and update them before launch.
 3. Set `.env.local` to the project URL and publishable/anon key. For local Supabase, use the URL and anon key printed by `npx supabase status`.
 4. Run database tests with `npx supabase test db` against the local Supabase stack.
 
@@ -64,7 +64,7 @@ where lower(email) = lower('partner@example.com');
 
 The database permits only one account per role. Authenticated users cannot insert or update `admin_users`; the first Owner must be provisioned through a trusted dashboard/SQL-Editor path. The Owner can grant or revoke the Partner role through the `set_partner_admin` RPC after signing in. Both roles can manage orders and business settings. Product/category write policies are also limited to these roles.
 
-The admin sign-in is at `/admin/login`. Admin routes verify the Supabase session and query the protected role record before rendering. The dashboard reports today's order metrics and completed-order sales; reports exclude orders that are not completed. Incoming orders and status changes use Supabase Realtime. Admins can accept, reject, cancel, and update orders, manage products, flavor choices, promotions, inventory purchases, and in-person sales, upload menu/banner images, and change operating and advance-ordering settings. Inventory tracks sellable product units, reserves stock for online orders, restores stock for rejected/cancelled orders, and calculates gross profit from weighted-average recorded purchase costs. In-person sales can be cancelled from the Inventory page to restore stock. Historical sales without recorded purchase costs do not contribute to gross profit; addon costs, delivery fees, and other operating expenses are not included. Product archival preserves order snapshots; sold-out items remain visible but cannot be added to a cart. Promotions are informational and do not alter product prices or order totals. The free-delivery threshold remains unset until the Owner configures it; the database enforces this role restriction.
+The admin sign-in is at `/admin/login`. Admin routes verify the Supabase session and query the protected role record before rendering. The dashboard reports today's order metrics and completed-order sales; reports exclude orders that are not completed. Incoming orders and status changes use Supabase Realtime. Admins can accept, reject, and update orders, manage products, flavor choices, and promotions, upload menu/banner images, and change operating and advance-ordering settings. Product archival preserves order snapshots; sold-out items remain visible but cannot be added to a cart. Promotions are informational and do not alter product prices or order totals. The free-delivery threshold remains unset until the Owner configures it; the database enforces this role restriction.
 
 ## Order alerts and PWA
 
@@ -136,8 +136,6 @@ The project is a Vite static site. `vercel.json` sends app routes to the SPA ent
    - `20261212000000_product_addons.sql`
    - `20261213000000_cart_flavor_choices.sql`
    - `20261214000000_customer_delivery_location.sql`
-   - `20261215000000_fix_order_jsonb_index.sql`
-   - `20261216000000_inventory_tracking.sql`
 
    Do not rerun older migrations on a database where they already succeeded. Confirm RLS and Realtime publication settings, create/invite the Owner and Partner Auth users, and provision their `admin_users` roles using the Admin accounts instructions above. Update the example seeded products/prices before opening orders.
 7. Deploy `admin-push-subscriptions` and `order-notifications` to the same Supabase project, set Edge Function secrets as described above, and create the `notifications` insert webhook. Push and SMS must remain unverified/off until a real test order confirms delivery.
@@ -161,13 +159,13 @@ Business hours, delivery fee, free-delivery threshold, availability, timezone, o
 
 ## Database checks
 
-`supabase/tests/security.test.sql` checks RLS and table/function grants. `supabase/tests/order_creation.test.sql` checks server-side totals, included and paid flavor snapshots, map-coordinate persistence and validation, private tracking, and that order creation does not return customer PII. `supabase/tests/admin_features.test.sql` checks admin schema, report/storage permissions, and the unset free-delivery default. `supabase/tests/inventory.test.sql` checks inventory permissions, online stock reservation, cancellation restoration, cost snapshots, and oversell prevention. These tests run with `npx supabase test db`; live verification still requires applying the migrations to a configured Supabase project.
+`supabase/tests/security.test.sql` checks RLS and table/function grants. `supabase/tests/order_creation.test.sql` checks server-side totals, included and paid flavor snapshots, map-coordinate persistence and validation, private tracking, and that order creation does not return customer PII. `supabase/tests/admin_features.test.sql` checks admin schema, report/storage permissions, and the unset free-delivery default. These tests run with `npx supabase test db`; live verification still requires applying the migrations to a configured Supabase project.
 
 ## Phase 6 readiness report
 
 **Verified locally**
 
-- `npm test`: 23 tests pass, covering cart/flavor pricing, stock-limited quantities, delivery coordinates, delivery scheduling and checkout validation, plus incoming-notification deduplication.
+- `npm test`: 22 tests pass, covering cart/flavor pricing, delivery coordinates, delivery scheduling and checkout validation, plus incoming-notification deduplication.
 - `npm run build`: TypeScript and the Vite production build succeed.
 - PWA manifest JSON, service-worker syntax, and production PWA assets were checked.
 - Vercel SPA fallback and service-worker no-cache configuration are present.
