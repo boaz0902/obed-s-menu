@@ -857,7 +857,13 @@ h1 em, h2 em { color: var(--gold-light); font-weight: 500; }
 .quick-sale-summary { display: grid; gap: 10px; padding-top: 14px; border-top: 1px solid #efede6; }
 .quick-sale-summary h4 { margin: 0; color: #4f4d43; font-size: 14px; font-weight: 600; }
 .quick-sale-line { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 8px 0; border-bottom: 1px solid #efede6; }
-.quick-sale-line > div:first-child { display: flex; flex-direction: column; gap: 4px; }
+.quick-sale-line-details { min-width: 0; flex: 1; display: flex; flex-direction: column; gap: 6px; }
+.quick-sale-mode-toggle { display: flex; gap: 4px; }
+.quick-sale-mode-toggle button { min-height: 36px; padding: 0 12px; border: 1px solid #e5e2d9; color: #6d624e; background: #fffefa; touch-action: manipulation; }
+.quick-sale-mode-toggle button.active { border-color: #b39359; color: #5e4d30; background: #f5efe2; }
+.quick-sale-mode-toggle button:disabled { opacity: .5; }
+.quick-sale-price-override { max-width: 220px; display: flex; flex-direction: column; gap: 4px; color: #77746a; font-size: 11px; }
+.quick-sale-price-override input { min-height: 40px; padding: 8px 10px; font-size: 16px; }
 .quick-sale-presets { max-width: 240px; min-width: 0; display: flex; gap: 5px; overflow-x: auto; padding: 2px 0 5px; }
 .quick-sale-presets button { min-width: 42px; min-height: 40px; padding: 0 8px; border: 1px solid #e5e2d9; color: #6d624e; background: #fffefa; font-size: 12px; touch-action: manipulation; }
 .quick-sale-presets button.active { border-color: #b39359; color: #5e4d30; background: #f5efe2; }
@@ -893,6 +899,11 @@ h1 em, h2 em { color: var(--gold-light); font-weight: 500; }
   .quick-sale-products { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
   .quick-sale-product { min-height: 104px; padding: 10px; }
   .quick-sale-product b { font-size: 13px; }
+  .quick-sale-line { align-items: stretch; flex-direction: column; }
+  .quick-sale-line-details { width: 100%; }
+  .quick-sale-price-override { max-width: none; }
+  .quick-sale-quantity { justify-content: flex-end; }
+  .quick-sale-quantity input { width: 92px; }
   .inventory-adjustment-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .inventory-adjustment-fields label:first-child, .inventory-adjustment-fields label:last-of-type { grid-column: 1 / -1; }
   .inventory-adjustment-fields .inventory-touch-button { grid-column: 1 / -1; width: 100%; }

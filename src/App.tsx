@@ -54,6 +54,7 @@ import {
   fetchAdminAddonOptions,
   fetchAdminNotifications,
   fetchAdminProducts,
+  fetchInventoryItems,
   fetchAdminPromotions,
   fetchAdminRole,
   invokeAdminNotificationFunction,
@@ -78,6 +79,7 @@ import { useBackend } from "./backend/BackendContext";
 import type {
   AddonOptionRow,
   BusinessSettingsRow,
+  InventoryItemRow,
   OrderStatus,
   PromotionRow,
 } from "./backend/database.types";
@@ -2160,6 +2162,12 @@ type ProductEditorDraft = {
   inventory_unit: string;
   purchase_unit: string;
   low_stock_threshold: string;
+  inventory_low_stock_threshold: string;
+  tracking_type: "piece" | "weight" | "volume" | "serving" | "recipe" | "none";
+  sale_mode: "standard" | "measured";
+  standard_quantity: string;
+  price_per_base_unit: string;
+  recipe_lines: { inventory_item_id: string; quantity_per_sale: string }[];
   addon_ids: string[];
 };
 
@@ -2178,6 +2186,7 @@ function AdminProducts({
   onCatalogChange: () => Promise<void>;
 }) {
   const [products, setProducts] = useState<AdminProduct[]>([]);
+  const [inventoryItems, setInventoryItems] = useState<InventoryItemRow[]>([]);
   const [draft, setDraft] = useState<ProductEditorDraft | null>(null);
   const [addonOptions, setAddonOptions] = useState<AddonOptionRow[]>([]);
   const [addonDraft, setAddonDraft] = useState<AddonEditorDraft | null>(null);
@@ -2188,21 +2197,24 @@ function AdminProducts({
   const categoryNames = new Map(categories.map((category) => [category.id, category.name]));
 
   async function loadProducts() {
-    const [nextProducts, nextAddons] = await Promise.all([
+    const [nextProducts, nextAddons, nextInventoryItems] = await Promise.all([
       fetchAdminProducts(),
       fetchAdminAddonOptions(),
+      fetchInventoryItems(),
     ]);
     setProducts(nextProducts);
     setAddonOptions(nextAddons);
+    setInventoryItems(nextInventoryItems);
   }
 
   useEffect(() => {
     let active = true;
-    Promise.all([fetchAdminProducts(), fetchAdminAddonOptions()])
-      .then(([items, addons]) => {
+    Promise.all([fetchAdminProducts(), fetchAdminAddonOptions(), fetchInventoryItems()])
+      .then(([items, addons, nextInventoryItems]) => {
         if (active) {
           setProducts(items);
           setAddonOptions(addons);
+          setInventoryItems(nextInventoryItems);
         }
       })
       .catch((cause: unknown) => { if (active) setError(cause instanceof Error ? cause.message : "Could not load products."); })
@@ -2223,6 +2235,12 @@ function AdminProducts({
       inventory_unit: "piece",
       purchase_unit: "pack",
       low_stock_threshold: "0",
+      inventory_low_stock_threshold: "0",
+      tracking_type: "none",
+      sale_mode: "standard",
+      standard_quantity: "1",
+      price_per_base_unit: "",
+      recipe_lines: [],
       addon_ids: [],
     });
     setImageFile(null);
@@ -2244,6 +2262,19 @@ function AdminProducts({
       inventory_unit: product.inventory_unit,
       purchase_unit: product.purchase_unit,
       low_stock_threshold: String(product.low_stock_threshold),
+      inventory_low_stock_threshold: String(
+        product.inventory_item_id
+          ? inventoryItems.find((item) => item.id === product.inventory_item_id)?.low_stock_threshold ?? product.low_stock_threshold
+          : product.low_stock_threshold,
+      ),
+      tracking_type: product.tracking_type,
+      sale_mode: product.sale_mode,
+      standard_quantity: String(product.standard_quantity),
+      price_per_base_unit: product.price_per_base_unit === null ? "" : String(product.price_per_base_unit),
+      recipe_lines: product.recipe_lines.map((line) => ({
+        inventory_item_id: line.inventory_item_id,
+        quantity_per_sale: String(line.quantity_per_sale),
+      })),
       addon_ids: product.addon_ids,
     });
     setImageFile(null);
@@ -2262,7 +2293,7 @@ function AdminProducts({
       setError("Choose a category.");
       return;
     }
-    const lowStockThreshold = Number(draft.low_stock_threshold);
+    const lowStockThreshold = Number(draft.inventory_low_stock_threshold);
     if (!draft.inventory_unit.trim() || draft.inventory_unit.trim().length > 24) {
       setError("Enter an inventory unit label up to 24 characters.");
       return;
@@ -2271,8 +2302,32 @@ function AdminProducts({
       setError("Enter a purchase unit label up to 24 characters.");
       return;
     }
-    if (!Number.isSafeInteger(lowStockThreshold) || lowStockThreshold < 0) {
-      setError("Enter a whole-number low-stock threshold of zero or more.");
+    if (!Number.isFinite(lowStockThreshold) || lowStockThreshold < 0 || lowStockThreshold > 1000000000) {
+      setError("Enter a valid low-stock threshold of zero or more.");
+      return;
+    }
+    const standardQuantity = Number(draft.standard_quantity);
+    if (draft.tracking_type !== "none" && draft.tracking_type !== "recipe"
+      && (!Number.isFinite(standardQuantity) || standardQuantity <= 0)) {
+      setError("Enter a positive standard quantity consumed per sale.");
+      return;
+    }
+    const pricePerBaseUnit = draft.price_per_base_unit === "" ? null : Number(draft.price_per_base_unit);
+    if ((draft.tracking_type === "weight" || draft.tracking_type === "volume")
+      && (pricePerBaseUnit === null || !Number.isFinite(pricePerBaseUnit) || pricePerBaseUnit < 0)) {
+      setError("Enter a valid price per gram or milliliter to enable measured sales.");
+      return;
+    }
+    const recipeLines = draft.recipe_lines.map((line) => ({
+      inventory_item_id: line.inventory_item_id,
+      quantity_per_sale: Number(line.quantity_per_sale),
+    }));
+    if (draft.tracking_type === "recipe" && (
+      recipeLines.length === 0
+      || recipeLines.some((line) => !line.inventory_item_id || !Number.isFinite(line.quantity_per_sale) || line.quantity_per_sale <= 0)
+      || new Set(recipeLines.map((line) => line.inventory_item_id)).size !== recipeLines.length
+    )) {
+      setError("Add at least one unique ingredient with a positive quantity per sale.");
       return;
     }
     setSaving(true);
@@ -2292,7 +2347,13 @@ function AdminProducts({
         is_available: draft.is_available,
         inventory_unit: draft.inventory_unit.trim(),
         purchase_unit: draft.purchase_unit.trim(),
-        low_stock_threshold: lowStockThreshold,
+        low_stock_threshold: Math.floor(lowStockThreshold),
+        inventory_low_stock_threshold: lowStockThreshold,
+        tracking_type: draft.tracking_type,
+        sale_mode: draft.sale_mode,
+        standard_quantity: standardQuantity,
+        price_per_base_unit: pricePerBaseUnit,
+        recipe_lines: recipeLines,
         addon_ids: draft.addon_ids,
       });
       await Promise.all([loadProducts(), onCatalogChange()]);
@@ -2322,6 +2383,14 @@ function AdminProducts({
         inventory_unit: product.inventory_unit,
         purchase_unit: product.purchase_unit,
         low_stock_threshold: product.low_stock_threshold,
+        inventory_low_stock_threshold: product.inventory_item_id
+          ? inventoryItems.find((item) => item.id === product.inventory_item_id)?.low_stock_threshold ?? product.low_stock_threshold
+          : product.low_stock_threshold,
+        tracking_type: product.tracking_type,
+        sale_mode: product.sale_mode,
+        standard_quantity: product.standard_quantity,
+        price_per_base_unit: product.price_per_base_unit,
+        recipe_lines: product.recipe_lines,
         addon_ids: product.addon_ids,
       });
       await Promise.all([loadProducts(), onCatalogChange()]);
@@ -2411,8 +2480,64 @@ function AdminProducts({
             <label>Price (₱)<input type="number" min="0" step="1" required value={draft.price} onChange={(event) => setDraft({ ...draft, price: event.target.value })} /></label>
             <label>Selling unit<input required maxLength={24} value={draft.inventory_unit} onChange={(event) => setDraft({ ...draft, inventory_unit: event.target.value })} placeholder="piece, serving" /></label>
             <label>Purchase unit<input required maxLength={24} value={draft.purchase_unit} onChange={(event) => setDraft({ ...draft, purchase_unit: event.target.value })} placeholder="pack, bag, case" /></label>
-            <label>Low-stock warning at<input type="number" min="0" max="2147483647" step="1" value={draft.low_stock_threshold} onChange={(event) => setDraft({ ...draft, low_stock_threshold: event.target.value })} /></label>
-            <p className="admin-form-wide inventory-config-help">Purchase pack sizes are counted separately for each delivery. No fixed quantity-per-pack is assumed.</p>
+            <label>Inventory tracking<select value={draft.tracking_type} onChange={(event) => setDraft({
+              ...draft,
+              tracking_type: event.target.value as ProductEditorDraft["tracking_type"],
+              sale_mode: "standard",
+            })}>
+              <option value="none">Not tracked</option>
+              <option value="piece">Pieces</option>
+              <option value="weight">Weight (grams)</option>
+              <option value="volume">Volume (milliliters)</option>
+              <option value="serving">Servings</option>
+              <option value="recipe">Recipe / ingredients</option>
+            </select></label>
+            <label>Low-stock warning at<input type="number" min="0" step="0.001" value={draft.inventory_low_stock_threshold} onChange={(event) => setDraft({ ...draft, inventory_low_stock_threshold: event.target.value })} /></label>
+            {["piece", "weight", "volume", "serving"].includes(draft.tracking_type) && <>
+              <label>Stock consumed per sale<input type="number" min="0.000001" step="0.001" required value={draft.standard_quantity} onChange={(event) => setDraft({ ...draft, standard_quantity: event.target.value })} /></label>
+              <p className="inventory-config-help">Base unit: {draft.tracking_type === "weight" ? "g" : draft.tracking_type === "volume" ? "ml" : draft.tracking_type === "piece" ? "piece" : "serving"}. Online orders use this standard amount.</p>
+            </>}
+            {(draft.tracking_type === "weight" || draft.tracking_type === "volume") && <>
+              <label>Quick Sales mode<select value={draft.sale_mode} onChange={(event) => setDraft({ ...draft, sale_mode: event.target.value as ProductEditorDraft["sale_mode"] })}>
+                <option value="standard">Standard servings</option>
+                <option value="measured">Measured quantity</option>
+              </select></label>
+              <label>Price per {draft.tracking_type === "weight" ? "gram" : "milliliter"} (₱)<input required type="number" min="0" step="0.0001" value={draft.price_per_base_unit} onChange={(event) => setDraft({ ...draft, price_per_base_unit: event.target.value })} /></label>
+            </>}
+            {draft.tracking_type === "recipe" && <div className="admin-form-wide">
+              <div className="panel-title"><div><b>Recipe ingredients</b><small>Amounts are in each ingredient's base unit, consumed per menu item.</small></div>
+                <button type="button" className="admin-action-button" onClick={() => {
+                  const available = inventoryItems.find((item) => item.is_active && !draft.recipe_lines.some((line) => line.inventory_item_id === item.id));
+                  if (available) setDraft({ ...draft, recipe_lines: [...draft.recipe_lines, { inventory_item_id: available.id, quantity_per_sale: "1" }] });
+                }} disabled={!inventoryItems.some((item) => item.is_active && !draft.recipe_lines.some((line) => line.inventory_item_id === item.id))}>Add ingredient</button>
+              </div>
+              {draft.recipe_lines.map((line, index) => {
+                const item = inventoryItems.find((candidate) => candidate.id === line.inventory_item_id);
+                const options = inventoryItems.filter((candidate) => candidate.is_active
+                  && (candidate.id === line.inventory_item_id
+                    || !draft.recipe_lines.some((other, otherIndex) => otherIndex !== index && other.inventory_item_id === candidate.id)));
+                return <div className="inventory-input-row" key={`${line.inventory_item_id}-${index}`}>
+                  <label>Ingredient<select required value={line.inventory_item_id} onChange={(event) => setDraft({
+                    ...draft,
+                    recipe_lines: draft.recipe_lines.map((entry, entryIndex) => entryIndex === index
+                      ? { ...entry, inventory_item_id: event.target.value }
+                      : entry),
+                  })}>{options.map((option) => <option key={option.id} value={option.id}>{option.name} ({option.base_unit})</option>)}</select></label>
+                  <label>Quantity per sale ({item?.base_unit ?? "unit"})<input required type="number" min="0.000001" step="0.001" value={line.quantity_per_sale} onChange={(event) => setDraft({
+                    ...draft,
+                    recipe_lines: draft.recipe_lines.map((entry, entryIndex) => entryIndex === index
+                      ? { ...entry, quantity_per_sale: event.target.value }
+                      : entry),
+                  })} /></label>
+                  <button type="button" className="admin-action-button reject" onClick={() => setDraft({
+                    ...draft,
+                    recipe_lines: draft.recipe_lines.filter((_, entryIndex) => entryIndex !== index),
+                  })}>Remove</button>
+                </div>;
+              })}
+              {inventoryItems.filter((item) => item.is_active).length === 0 && <p className="admin-list-note">Create ingredient stock items in <Link to="/admin/inventory">Inventory</Link> first.</p>}
+            </div>}
+            <p className="admin-form-wide inventory-config-help">Purchase pack sizes are counted separately for each delivery. No fixed quantity-per-pack is assumed. When changing a stock item's type, count its stock to zero first, then configure the new type.</p>
             <label>Badge <span className="optional">(optional)</span><input maxLength={40} value={draft.badge} onChange={(event) => setDraft({ ...draft, badge: event.target.value })} /></label>
             <label className="admin-form-wide">Description<textarea rows={2} maxLength={500} value={draft.description} onChange={(event) => setDraft({ ...draft, description: event.target.value })} /></label>
             <label className="admin-form-wide">Image URL<input type="url" value={draft.image_url} onChange={(event) => setDraft({ ...draft, image_url: event.target.value })} placeholder="https://…" /></label>

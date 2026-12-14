@@ -69,6 +69,71 @@ export type InventoryProductCostRow = {
   updated_at: string;
 };
 
+export type InventoryItemRow = {
+  id: string;
+  product_id: string | null;
+  name: string;
+  tracking_type: "piece" | "weight" | "volume" | "serving";
+  base_unit: "piece" | "g" | "ml" | "serving";
+  quantity_on_hand: number;
+  low_stock_threshold: number;
+  is_active: boolean;
+  created_at: string;
+  updated_at: string;
+};
+
+export type ProductInventoryConfigRow = {
+  product_id: string;
+  inventory_mode: "none" | "direct" | "recipe";
+  inventory_item_id: string | null;
+  sale_mode: "standard" | "measured";
+  standard_quantity: number;
+  price_per_base_unit: number | null;
+  updated_at: string;
+};
+
+export type ProductRecipeLineRow = {
+  product_id: string;
+  inventory_item_id: string;
+  quantity_per_sale: number;
+  created_at: string;
+};
+
+export type UniversalInventoryPurchaseRow = {
+  id: string;
+  inventory_item_id: string;
+  legacy_purchase_id: string | null;
+  base_unit: "piece" | "g" | "ml" | "serving";
+  pack_count: number | null;
+  purchase_unit: string;
+  quantity: number | null;
+  unit_cost: number | null;
+  total_cost: number;
+  remaining_quantity: number;
+  remaining_cost: number;
+  purchase_date: string;
+  supplier: string;
+  notes: string;
+  counted_at: string | null;
+  created_by: string | null;
+  created_at: string;
+};
+
+export type UniversalInventoryMovementRow = {
+  id: string;
+  inventory_item_id: string;
+  movement_type: "purchase" | "sale" | "sale_cancelled" | "adjustment";
+  quantity_delta: number;
+  purchase_id: string | null;
+  sale_item_id: string | null;
+  adjustment_id: string | null;
+  inventory_unit: string;
+  note: string;
+  cost_amount: number;
+  created_by: string | null;
+  created_at: string;
+};
+
 export type InventoryPurchaseRow = {
   id: string;
   product_id: string;
@@ -260,6 +325,11 @@ export type Database = {
       categories: Table<CategoryRow>;
       products: Table<ProductRow>;
       inventory_product_costs: Table<InventoryProductCostRow>;
+      inventory_items: Table<InventoryItemRow>;
+      product_inventory_config: Table<ProductInventoryConfigRow>;
+      product_recipe_lines: Table<ProductRecipeLineRow>;
+      inventory_item_purchases: Table<UniversalInventoryPurchaseRow>;
+      inventory_item_movements: Table<UniversalInventoryMovementRow>;
       inventory_purchases: Table<InventoryPurchaseRow>;
       inventory_sales: Table<InventorySaleRow>;
       inventory_sale_items: Table<InventorySaleItemRow>;
@@ -341,6 +411,58 @@ export type Database = {
       };
       is_admin: { Args: Record<string, never>; Returns: boolean };
       is_owner: { Args: Record<string, never>; Returns: boolean };
+      configure_product_inventory: {
+        Args: {
+          p_product_id: string;
+          p_tracking_type: string;
+          p_base_unit?: string | null;
+          p_sale_mode?: string;
+          p_standard_quantity?: number;
+          p_price_per_base_unit?: number | null;
+          p_low_stock_threshold?: number;
+          p_recipe?: Json;
+        };
+        Returns: undefined;
+      };
+      create_inventory_item: {
+        Args: { p_name: string; p_tracking_type: string; p_low_stock_threshold?: number };
+        Returns: string;
+      };
+      update_inventory_item_details: {
+        Args: {
+          p_inventory_item_id: string;
+          p_name: string;
+          p_low_stock_threshold: number;
+          p_is_active?: boolean;
+        };
+        Returns: undefined;
+      };
+      record_universal_inventory_purchase: {
+        Args: {
+          p_inventory_item_id: string;
+          p_total_cost: number;
+          p_actual_quantity?: number | null;
+          p_pack_count?: number | null;
+          p_purchase_date?: string;
+          p_purchase_unit?: string;
+          p_supplier?: string;
+          p_notes?: string;
+        };
+        Returns: string;
+      };
+      count_universal_inventory_purchase: {
+        Args: { p_purchase_id: string; p_actual_quantity: number };
+        Returns: undefined;
+      };
+      record_universal_inventory_adjustment: {
+        Args: {
+          p_inventory_item_id: string;
+          p_quantity: number;
+          p_reason: string;
+          p_notes?: string;
+        };
+        Returns: string;
+      };
       admin_dashboard_summary: { Args: Record<string, never>; Returns: Json };
       record_inventory_purchase: {
         Args: {

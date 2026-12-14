@@ -10,16 +10,19 @@ import type {
   BusinessSettingsRow,
   AddonOptionRow,
   CategoryRow,
-  InventoryMovementRow,
-  InventoryPurchaseRow,
   InventorySaleItemRow,
   InventorySaleRow,
+  InventoryItemRow,
+  ProductInventoryConfigRow,
+  ProductRecipeLineRow,
   Json,
   OrderItemRow,
   OrderRow,
   OrderStatus,
   ProductRow,
   PromotionRow,
+  UniversalInventoryMovementRow,
+  UniversalInventoryPurchaseRow,
 } from "./database.types";
 import { getSupabaseClient } from "./supabase";
 
@@ -57,15 +60,28 @@ export type AdminProduct = ProductRow & {
   addon_ids: string[];
   average_unit_cost: number | null;
   inventory_value: number;
+  inventory_mode: "none" | "direct" | "recipe";
+  tracking_type: "piece" | "weight" | "volume" | "serving" | "recipe" | "none";
+  base_unit: "piece" | "g" | "ml" | "serving" | null;
+  sale_mode: "standard" | "measured";
+  standard_quantity: number;
+  price_per_base_unit: number | null;
+  inventory_item_id: string | null;
+  inventory_quantity: number;
+  recipe_lines: { inventory_item_id: string; quantity_per_sale: number }[];
+};
+export type AdminInventoryItem = InventoryItemRow & {
+  inventory_value: number;
+  average_unit_cost: number | null;
 };
 export type AdminInventorySale = InventorySaleRow & { items: InventorySaleItemRow[] };
 export type InventoryLowStockProduct = Pick<
-  ProductRow,
-  "id" | "name" | "stock_quantity" | "inventory_unit" | "low_stock_threshold"
+  InventoryItemRow,
+  "id" | "name" | "quantity_on_hand" | "base_unit" | "low_stock_threshold"
 >;
 export type AdminInventorySummary = {
   tracked_products: number;
-  units_in_stock: number;
+  inventory_items_count: number;
   inventory_value: number;
   completed_sales: number;
   tracked_cost_of_goods: number;
@@ -89,7 +105,17 @@ export type ProductInput = Pick<
   | "inventory_unit"
   | "purchase_unit"
   | "low_stock_threshold"
-> & { id?: string; slug?: string; addon_ids?: string[] };
+> & {
+  id?: string;
+  slug?: string;
+  addon_ids?: string[];
+  tracking_type: "piece" | "weight" | "volume" | "serving" | "recipe" | "none";
+  sale_mode: "standard" | "measured";
+  standard_quantity: number;
+  price_per_base_unit: number | null;
+  inventory_low_stock_threshold: number;
+  recipe_lines: { inventory_item_id: string; quantity_per_sale: number }[];
+};
 export type AddonOptionInput = Pick<AddonOptionRow, "name" | "price" | "is_active"> & { id?: string };
 export type PromotionInput = Pick<
   PromotionRow,
@@ -246,45 +272,115 @@ export async function fetchAdminProducts(): Promise<AdminProduct[]> {
     .order("sort_order")
     .order("name");
   if (error) throw new Error(error.message);
-  const [addonResult, costResult, lotValueResult] = await Promise.all([
+  const [addonResult, configResult, itemResult, recipeResult, purchaseResult] = await Promise.all([
     client.from("product_addons").select("product_id, addon_id"),
-    client.from("inventory_product_costs").select("product_id, average_unit_cost"),
-    client.from("inventory_purchases").select("product_id, remaining_cost"),
+    client.from("product_inventory_config").select("*"),
+    client.from("inventory_items").select("*"),
+    client.from("product_recipe_lines").select("product_id, inventory_item_id, quantity_per_sale"),
+    client.from("inventory_item_purchases").select("inventory_item_id, quantity, total_cost, remaining_quantity, remaining_cost"),
   ]);
   if (addonResult.error) throw new Error(addonResult.error.message);
-  if (costResult.error) throw new Error(costResult.error.message);
-  if (lotValueResult.error) throw new Error(lotValueResult.error.message);
+  if (configResult.error) throw new Error(configResult.error.message);
+  if (itemResult.error) throw new Error(itemResult.error.message);
+  if (recipeResult.error) throw new Error(recipeResult.error.message);
+  if (purchaseResult.error) throw new Error(purchaseResult.error.message);
   const addonIdsByProduct = new Map<string, string[]>();
   for (const link of addonResult.data) {
     const current = addonIdsByProduct.get(link.product_id) ?? [];
     current.push(link.addon_id);
     addonIdsByProduct.set(link.product_id, current);
   }
-  const averageCostByProduct = new Map(
-    costResult.data.map((cost) => [cost.product_id, cost.average_unit_cost]),
+  const configs = new Map<string, ProductInventoryConfigRow>(
+    configResult.data.map((config) => [config.product_id, config]),
   );
-  const inventoryValueByProduct = new Map<string, number>();
-  for (const purchase of lotValueResult.data) {
-    inventoryValueByProduct.set(
-      purchase.product_id,
-      (inventoryValueByProduct.get(purchase.product_id) ?? 0) + purchase.remaining_cost,
-    );
+  const items = new Map<string, InventoryItemRow>(
+    itemResult.data.map((item) => [item.id, item]),
+  );
+  const recipesByProduct = new Map<
+    string,
+    Pick<ProductRecipeLineRow, "product_id" | "inventory_item_id" | "quantity_per_sale">[]
+  >();
+  for (const recipe of recipeResult.data) {
+    const current = recipesByProduct.get(recipe.product_id) ?? [];
+    current.push(recipe);
+    recipesByProduct.set(recipe.product_id, current);
   }
-  return data.map((product) => ({
-    ...product,
-    addon_ids: addonIdsByProduct.get(product.id) ?? [],
-    average_unit_cost: averageCostByProduct.get(product.id) ?? null,
-    inventory_value: inventoryValueByProduct.get(product.id) ?? 0,
-  }));
+  const valueByItem = new Map<string, {
+    remainingQuantity: number;
+    remainingCost: number;
+    purchasedQuantity: number;
+    purchasedCost: number;
+  }>();
+  for (const purchase of purchaseResult.data) {
+    const current = valueByItem.get(purchase.inventory_item_id) ?? {
+      remainingQuantity: 0,
+      remainingCost: 0,
+      purchasedQuantity: 0,
+      purchasedCost: 0,
+    };
+    current.remainingQuantity += purchase.remaining_quantity;
+    current.remainingCost += purchase.remaining_cost;
+    if (purchase.quantity !== null) {
+      current.purchasedQuantity += purchase.quantity;
+      current.purchasedCost += purchase.total_cost;
+    }
+    valueByItem.set(purchase.inventory_item_id, current);
+  }
+  return data.map((product) => {
+    const config = configs.get(product.id);
+    const inventoryItem = config?.inventory_item_id ? items.get(config.inventory_item_id) : undefined;
+    const itemValue = inventoryItem ? valueByItem.get(inventoryItem.id) : undefined;
+    const productRecipe = recipesByProduct.get(product.id) ?? [];
+    const recipeCosts = productRecipe.map((line) => {
+      const ingredientValue = valueByItem.get(line.inventory_item_id);
+      if (!ingredientValue) return null;
+      const average = ingredientValue.purchasedQuantity > 0
+        ? ingredientValue.purchasedCost / ingredientValue.purchasedQuantity
+        : ingredientValue.remainingQuantity > 0
+          ? ingredientValue.remainingCost / ingredientValue.remainingQuantity
+          : null;
+      return average === null ? null : average * line.quantity_per_sale;
+    });
+    return {
+      ...product,
+      addon_ids: addonIdsByProduct.get(product.id) ?? [],
+      average_unit_cost: inventoryItem
+        ? itemValue && itemValue.purchasedQuantity > 0
+          ? itemValue.purchasedCost / itemValue.purchasedQuantity
+          : itemValue && itemValue.remainingQuantity > 0
+            ? itemValue.remainingCost / itemValue.remainingQuantity
+            : null
+        : productRecipe.length > 0 && recipeCosts.every((cost) => cost !== null)
+          ? recipeCosts.reduce<number>((total, cost) => total + (cost ?? 0), 0)
+          : null,
+      inventory_value: itemValue?.remainingCost ?? 0,
+      inventory_mode: config?.inventory_mode ?? "none",
+      tracking_type: config?.inventory_mode === "recipe"
+        ? "recipe"
+        : config?.inventory_mode === "direct"
+          ? inventoryItem?.tracking_type ?? "piece"
+          : "none",
+      base_unit: inventoryItem?.base_unit ?? null,
+      sale_mode: config?.sale_mode ?? "standard",
+      standard_quantity: config?.standard_quantity ?? 1,
+      price_per_base_unit: config?.price_per_base_unit ?? null,
+      inventory_item_id: config?.inventory_item_id ?? null,
+      inventory_quantity: inventoryItem?.quantity_on_hand ?? 0,
+      recipe_lines: productRecipe.map((line) => ({
+        inventory_item_id: line.inventory_item_id,
+        quantity_per_sale: line.quantity_per_sale,
+      })),
+    };
+  });
 }
 
 export async function fetchInventoryHistory(input: {
   startDate: string;
   endDate: string;
 }): Promise<{
-  purchases: InventoryPurchaseRow[];
+  purchases: UniversalInventoryPurchaseRow[];
   sales: AdminInventorySale[];
-  movements: InventoryMovementRow[];
+  movements: UniversalInventoryMovementRow[];
 }> {
   const client = getSupabaseClient();
   const startAt = manilaDateBoundary(input.startDate);
@@ -292,7 +388,7 @@ export async function fetchInventoryHistory(input: {
   const [purchases, sales, movements] = await Promise.all([
     fetchAllPages(async (from, to) => {
       const { data, error } = await client
-        .from("inventory_purchases")
+        .from("inventory_item_purchases")
         .select("*")
         .or(`and(purchase_date.gte.${input.startDate},purchase_date.lte.${input.endDate}),quantity.is.null`)
         .order("purchase_date", { ascending: false })
@@ -313,7 +409,7 @@ export async function fetchInventoryHistory(input: {
     }),
     fetchAllPages(async (from, to) => {
       const { data, error } = await client
-        .from("inventory_movements")
+        .from("inventory_item_movements")
         .select("*")
         .gte("created_at", startAt)
         .lt("created_at", endAt)
@@ -353,6 +449,49 @@ export async function fetchInventoryHistory(input: {
   };
 }
 
+export async function fetchInventoryItems(): Promise<AdminInventoryItem[]> {
+  const client = getSupabaseClient();
+  const [itemResult, purchaseResult] = await Promise.all([
+    client.from("inventory_items").select("*").order("is_active", { ascending: false }).order("name"),
+    client.from("inventory_item_purchases").select("inventory_item_id, quantity, total_cost, remaining_quantity, remaining_cost"),
+  ]);
+  if (itemResult.error) throw new Error(itemResult.error.message);
+  if (purchaseResult.error) throw new Error(purchaseResult.error.message);
+  const valueByItem = new Map<string, {
+    remainingQuantity: number;
+    remainingCost: number;
+    purchasedQuantity: number;
+    purchasedCost: number;
+  }>();
+  for (const purchase of purchaseResult.data) {
+    const current = valueByItem.get(purchase.inventory_item_id) ?? {
+      remainingQuantity: 0,
+      remainingCost: 0,
+      purchasedQuantity: 0,
+      purchasedCost: 0,
+    };
+    current.remainingQuantity += purchase.remaining_quantity;
+    current.remainingCost += purchase.remaining_cost;
+    if (purchase.quantity !== null) {
+      current.purchasedQuantity += purchase.quantity;
+      current.purchasedCost += purchase.total_cost;
+    }
+    valueByItem.set(purchase.inventory_item_id, current);
+  }
+  return itemResult.data.map((item) => {
+    const value = valueByItem.get(item.id);
+    return {
+      ...item,
+      inventory_value: value?.remainingCost ?? 0,
+      average_unit_cost: value && value.purchasedQuantity > 0
+        ? value.purchasedCost / value.purchasedQuantity
+        : value && value.remainingQuantity > 0
+          ? value.remainingCost / value.remainingQuantity
+          : null,
+    };
+  });
+}
+
 export async function fetchAdminInventorySummary(
   startDate: string,
   endDate: string,
@@ -367,7 +506,7 @@ export async function fetchAdminInventorySummary(
   if (!Array.isArray(lowStock)) throw new Error("The server returned an invalid low-stock list.");
   return {
     tracked_products: readNumber(data, "tracked_products"),
-    units_in_stock: readNumber(data, "units_in_stock"),
+    inventory_items_count: readNumber(data, "inventory_items_count"),
     inventory_value: readNumber(data, "inventory_value"),
     completed_sales: readNumber(data, "completed_sales"),
     tracked_cost_of_goods: readNumber(data, "tracked_cost_of_goods"),
@@ -380,8 +519,8 @@ export async function fetchAdminInventorySummary(
       return {
         id: readString(entry, "id"),
         name: readString(entry, "name"),
-        stock_quantity: readNumber(entry, "stock_quantity"),
-        inventory_unit: readString(entry, "inventory_unit"),
+        quantity_on_hand: readNumber(entry, "stock_quantity"),
+        base_unit: readString(entry, "inventory_unit") as InventoryItemRow["base_unit"],
         low_stock_threshold: readNumber(entry, "low_stock_threshold"),
       };
     }),
@@ -390,7 +529,7 @@ export async function fetchAdminInventorySummary(
 }
 
 export async function recordInventoryPurchase(input: {
-  productId: string;
+  inventoryItemId: string;
   packCount: number | null;
   purchaseUnit: string;
   totalCost: number;
@@ -398,41 +537,41 @@ export async function recordInventoryPurchase(input: {
   purchaseDate: string;
   supplier: string;
   notes: string;
-}): Promise<InventoryPurchaseRow> {
-  const { data, error } = await getSupabaseClient().rpc("record_inventory_purchase", {
-    p_product_id: input.productId,
-    p_pack_count: input.packCount,
-    p_purchase_unit: input.purchaseUnit,
+}): Promise<string> {
+  const { data, error } = await getSupabaseClient().rpc("record_universal_inventory_purchase", {
+    p_inventory_item_id: input.inventoryItemId,
     p_total_cost: input.totalCost,
     p_actual_quantity: input.actualQuantity,
+    p_pack_count: input.packCount,
     p_purchase_date: input.purchaseDate,
+    p_purchase_unit: input.purchaseUnit,
     p_supplier: input.supplier,
     p_notes: input.notes,
   });
   if (error) throw new Error(error.message);
+  if (typeof data !== "string") throw new Error("The server returned an invalid purchase record.");
   return data;
 }
 
 export async function countInventoryPurchase(input: {
   purchaseId: string;
   actualQuantity: number;
-}): Promise<InventoryPurchaseRow> {
-  const { data, error } = await getSupabaseClient().rpc("count_inventory_purchase", {
+}): Promise<void> {
+  const { error } = await getSupabaseClient().rpc("count_universal_inventory_purchase", {
     p_purchase_id: input.purchaseId,
     p_actual_quantity: input.actualQuantity,
   });
   if (error) throw new Error(error.message);
-  return data;
 }
 
 export async function recordInventoryAdjustment(input: {
-  productId: string;
+  inventoryItemId: string;
   quantity: number;
   reason: "damaged" | "spoiled" | "missing" | "other";
   notes: string;
 }): Promise<string> {
-  const { data, error } = await getSupabaseClient().rpc("record_inventory_adjustment", {
-    p_product_id: input.productId,
+  const { data, error } = await getSupabaseClient().rpc("record_universal_inventory_adjustment", {
+    p_inventory_item_id: input.inventoryItemId,
     p_quantity: input.quantity,
     p_reason: input.reason,
     p_notes: input.notes,
@@ -443,21 +582,99 @@ export async function recordInventoryAdjustment(input: {
 }
 
 export async function recordInPersonSale(input: {
-  items: { productId: string; quantity: number }[];
+  items: {
+    productId: string;
+    quantity: number;
+    saleMode?: "standard" | "measured";
+    unitPrice?: number;
+  }[];
   customerName: string;
 }): Promise<void> {
   const { error } = await getSupabaseClient().rpc("record_in_person_sale", {
     p_items: input.items.map((item) => ({
       product_id: item.productId,
       quantity: item.quantity,
+      ...(item.saleMode === undefined ? {} : { sale_mode: item.saleMode }),
+      ...(item.unitPrice === undefined ? {} : { unit_price: item.unitPrice }),
     })),
     p_customer_name: input.customerName,
   });
   if (error) throw new Error(error.message);
 }
 
+export async function fetchIsOwner(): Promise<boolean> {
+  const { data, error } = await getSupabaseClient().rpc("is_owner");
+  if (error) throw new Error(error.message);
+  if (typeof data !== "boolean") throw new Error("The server returned an invalid admin role.");
+  return data;
+}
+
 export async function cancelInPersonSale(saleId: string): Promise<void> {
   const { error } = await getSupabaseClient().rpc("cancel_in_person_sale", { p_sale_id: saleId });
+  if (error) throw new Error(error.message);
+}
+
+export async function createInventoryItem(input: {
+  name: string;
+  trackingType: InventoryItemRow["tracking_type"];
+  lowStockThreshold: number;
+}): Promise<string> {
+  const { data, error } = await getSupabaseClient().rpc("create_inventory_item", {
+    p_name: input.name,
+    p_tracking_type: input.trackingType,
+    p_low_stock_threshold: input.lowStockThreshold,
+  });
+  if (error) throw new Error(error.message);
+  if (typeof data !== "string") throw new Error("The server returned an invalid inventory item.");
+  return data;
+}
+
+export async function configureProductInventory(input: {
+  productId: string;
+  trackingType: ProductInput["tracking_type"];
+  saleMode: ProductInput["sale_mode"];
+  standardQuantity: number;
+  pricePerBaseUnit: number | null;
+  lowStockThreshold: number;
+  recipeLines: ProductInput["recipe_lines"];
+}): Promise<void> {
+  const baseUnit = input.trackingType === "piece"
+    ? "piece"
+    : input.trackingType === "weight"
+      ? "g"
+      : input.trackingType === "volume"
+        ? "ml"
+        : input.trackingType === "serving"
+          ? "serving"
+          : null;
+  const { error } = await getSupabaseClient().rpc("configure_product_inventory", {
+    p_product_id: input.productId,
+    p_tracking_type: input.trackingType,
+    p_base_unit: baseUnit,
+    p_sale_mode: input.saleMode,
+    p_standard_quantity: input.standardQuantity,
+    p_price_per_base_unit: input.pricePerBaseUnit,
+    p_low_stock_threshold: input.lowStockThreshold,
+    p_recipe: input.recipeLines.map((line) => ({
+      inventory_item_id: line.inventory_item_id,
+      quantity_per_sale: line.quantity_per_sale,
+    })),
+  });
+  if (error) throw new Error(error.message);
+}
+
+export async function updateInventoryItemDetails(input: {
+  inventoryItemId: string;
+  name: string;
+  lowStockThreshold: number;
+  isActive: boolean;
+}): Promise<void> {
+  const { error } = await getSupabaseClient().rpc("update_inventory_item_details", {
+    p_inventory_item_id: input.inventoryItemId,
+    p_name: input.name,
+    p_low_stock_threshold: input.lowStockThreshold,
+    p_is_active: input.isActive,
+  });
   if (error) throw new Error(error.message);
 }
 
@@ -476,7 +693,7 @@ export async function saveAdminProduct(input: ProductInput): Promise<AdminProduc
     is_available: input.is_available,
     inventory_unit: input.inventory_unit.trim(),
     purchase_unit: input.purchase_unit.trim(),
-    low_stock_threshold: input.low_stock_threshold,
+    low_stock_threshold: Math.floor(input.inventory_low_stock_threshold),
   };
   const result = input.id
     ? await client.from("products").update(values).eq("id", input.id).select("*").single()
@@ -487,25 +704,19 @@ export async function saveAdminProduct(input: ProductInput): Promise<AdminProduc
     p_addon_ids: input.addon_ids ?? [],
   });
   if (addonsError) throw new Error(addonsError.message);
-  const [costResult, lotsResult] = await Promise.all([
-    client
-      .from("inventory_product_costs")
-      .select("average_unit_cost")
-      .eq("product_id", result.data.id)
-      .maybeSingle(),
-    client
-      .from("inventory_purchases")
-      .select("remaining_cost")
-      .eq("product_id", result.data.id),
-  ]);
-  if (costResult.error) throw new Error(costResult.error.message);
-  if (lotsResult.error) throw new Error(lotsResult.error.message);
-  return {
-    ...result.data,
-    addon_ids: input.addon_ids ?? [],
-    average_unit_cost: costResult.data?.average_unit_cost ?? null,
-    inventory_value: lotsResult.data.reduce((total, lot) => total + lot.remaining_cost, 0),
-  };
+  await configureProductInventory({
+    productId: result.data.id,
+    trackingType: input.tracking_type,
+    saleMode: input.sale_mode,
+    standardQuantity: input.standard_quantity,
+    pricePerBaseUnit: input.price_per_base_unit,
+    lowStockThreshold: input.inventory_low_stock_threshold,
+    recipeLines: input.recipe_lines,
+  });
+  const savedProducts = await fetchAdminProducts();
+  const savedProduct = savedProducts.find((product) => product.id === result.data.id);
+  if (!savedProduct) throw new Error("The saved product was not returned by the inventory service.");
+  return savedProduct;
 }
 
 export async function fetchAdminAddonOptions(): Promise<AddonOptionRow[]> {

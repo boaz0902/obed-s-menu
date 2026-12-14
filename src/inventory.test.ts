@@ -1,8 +1,13 @@
 import { describe, expect, it } from "vitest";
 import {
+  calculateDirectConsumption,
+  calculateGrossProfit,
+  calculateRecipeConsumption,
   calculateQuickSaleSubtotal,
   getInventoryDateRange,
   setQuickSaleQuantity,
+  toBaseInventoryQuantity,
+  validateInventoryAvailability,
 } from "./inventory";
 
 describe("inventory reporting dates", () => {
@@ -49,5 +54,79 @@ describe("quick-sale cart", () => {
       [{ productId: "missing", quantity: 1 }],
       new Map(),
     )).toThrow("product price is unavailable");
+  });
+
+  it("supports fractional measured quantities while keeping pieces whole", () => {
+    expect(setQuickSaleQuantity([], "fries", 0.275, 1, true)).toEqual([
+      { productId: "fries", quantity: 0.275 },
+    ]);
+    expect(() => setQuickSaleQuantity([], "siomai", 1.5, 10)).toThrow("whole-number");
+    expect(() => setQuickSaleQuantity([], "fries", 1.1, 1, true)).toThrow("cannot exceed available stock");
+  });
+});
+
+describe("universal inventory calculations", () => {
+  it.each([
+    ["weight", "g", 250, "g", 250],
+    ["weight", "kg", 0.25, "g", 250],
+    ["volume", "L", 0.5, "ml", 500],
+    ["piece", "pcs", 7, "piece", 7],
+    ["serving", "servings", 3, "serving", 3],
+  ])("converts %s unit quantities without crossing dimensions", (_type, unit, quantity, _base, expected) => {
+    expect(toBaseInventoryQuantity(Number(quantity), String(unit))).toBe(expected);
+  });
+
+  it("calculates direct consumption independently for all supported stock types", () => {
+    expect(calculateDirectConsumption({
+      trackingType: "piece",
+      baseUnit: "piece",
+      saleMode: "standard",
+      standardQuantity: 1,
+    }, 7)).toBe(7);
+    expect(calculateDirectConsumption({
+      trackingType: "weight",
+      baseUnit: "g",
+      saleMode: "standard",
+      standardQuantity: 125,
+    }, 2)).toBe(250);
+    expect(calculateDirectConsumption({
+      trackingType: "weight",
+      baseUnit: "g",
+      saleMode: "measured",
+      standardQuantity: 125,
+    }, 0.275)).toBe(0.275);
+    expect(calculateDirectConsumption({
+      trackingType: "volume",
+      baseUnit: "ml",
+      saleMode: "standard",
+      standardQuantity: 350,
+    }, 2)).toBe(700);
+    expect(calculateDirectConsumption({
+      trackingType: "serving",
+      baseUnit: "serving",
+      saleMode: "standard",
+      standardQuantity: 1,
+    }, 3)).toBe(3);
+    expect(() => calculateDirectConsumption({
+      trackingType: "weight",
+      baseUnit: "piece",
+      saleMode: "standard",
+      standardQuantity: 100,
+    }, 1)).toThrow("do not match");
+    expect(() => toBaseInventoryQuantity(1, "L", "weight")).toThrow("do not match");
+  });
+
+  it("multiplies recipe quantities and calculates gross profit from actual COGS", () => {
+    expect(calculateRecipeConsumption([
+      { inventoryItemId: "potato", quantityPerSale: 120 },
+      { inventoryItemId: "oil", quantityPerSale: 8 },
+    ], 3)).toEqual(new Map([
+      ["potato", 360],
+      ["oil", 24],
+    ]));
+    expect(calculateGrossProfit(150, 100)).toBe(50);
+    expect(() => calculateRecipeConsumption([], 1)).toThrow("at least one ingredient");
+    expect(() => validateInventoryAvailability(10, 11)).toThrow("not enough stock");
+    expect(() => validateInventoryAvailability(10, 10)).not.toThrow();
   });
 });
